@@ -7,6 +7,22 @@ import mnstudio.apps.mnstreamx.domain.model.*
 
 @Composable
 internal fun captionStatusText(value: CaptionProgress): String {
+    if (value.status == CaptionStatus.POLISH_STOPPED && value.workerFailure != null) {
+        return stringResource(when (value.workerFailure) {
+            CaptionWorkerFailure.NATIVE_CRASH -> R.string.polish_worker_native_crash
+            CaptionWorkerFailure.JAVA_CRASH -> R.string.polish_worker_java_crash
+            CaptionWorkerFailure.SYSTEM_MEMORY -> R.string.polish_worker_system_memory
+            CaptionWorkerFailure.NOT_RESPONDING -> R.string.polish_worker_not_responding
+            CaptionWorkerFailure.BIND_REJECTED -> R.string.polish_worker_bind_rejected
+            CaptionWorkerFailure.CONNECT_TIMEOUT -> R.string.polish_worker_connect_timeout
+            CaptionWorkerFailure.DISCONNECTED -> R.string.polish_worker_disconnected
+            CaptionWorkerFailure.BINDING_DIED -> R.string.polish_worker_binding_died
+            CaptionWorkerFailure.NULL_BINDING -> R.string.polish_worker_null_binding
+            CaptionWorkerFailure.INVALID_RESPONSE -> R.string.polish_worker_invalid_response
+            CaptionWorkerFailure.AUDIO_ENDED -> R.string.polish_worker_audio_ended
+            CaptionWorkerFailure.REQUEST_FAILED -> R.string.polish_worker_request_failed
+        })
+    }
     if (value.status in setOf(CaptionStatus.SLOW_DEVICE, CaptionStatus.ADAPTING) && value.stage != null &&
         value.elapsedMillis != null && value.budgetMillis != null) {
         val stage = stringResource(when (value.stage) {
@@ -33,6 +49,7 @@ internal fun captionStatusText(value: CaptionProgress): String {
         if (detail != null) return stringResource(detail, available, required, memoryStage)
     }
     val text = stringResource(when (value.status) {
+        CaptionStatus.WAITING_AUDIO -> R.string.polish_worker_waiting_audio
         CaptionStatus.POLISH_PAUSED -> R.string.polish_worker_paused
         CaptionStatus.POLISH_STOPPED -> R.string.polish_worker_stopped
         CaptionStatus.OFF -> R.string.caption_off

@@ -2,4 +2,17 @@
 <resources>
     <string name="polish_worker_paused">Polnische Untertitel sind pausiert. Zum Starten „Erzeugung erneut versuchen“ wählen.</string>
     <string name="polish_worker_stopped">Der Untertiteldienst wurde beendet. Für einen neuen Versuch die Untertitel erneut starten.</string>
+    <string name="polish_worker_bind_rejected">Der Untertiteldienst konnte nicht gestartet werden. Bitte erneut versuchen.</string>
+    <string name="polish_worker_connect_timeout">Der Untertiteldienst hat sich innerhalb von 30 Sekunden nicht verbunden. Bitte erneut versuchen.</string>
+    <string name="polish_worker_disconnected">Die Verbindung zum Untertiteldienst wurde unterbrochen. Bitte erneut versuchen.</string>
+    <string name="polish_worker_binding_died">Die Dienstbindung wurde beendet. Ein erneuter Versuch baut die Verbindung neu auf.</string>
+    <string name="polish_worker_null_binding">Der Untertiteldienst hat keine gültige Verbindung bereitgestellt. Bitte erneut versuchen.</string>
+    <string name="polish_worker_invalid_response">Der Untertiteldienst hat eine ungültige Antwort gesendet. Bitte erneut versuchen.</string>
+    <string name="polish_worker_audio_ended">Der Audiostream für die Untertitel wurde beendet. Den Sender starten und erneut versuchen.</string>
+    <string name="polish_worker_request_failed">Die Untertitelanfrage konnte nicht ausgeführt werden. Bitte erneut versuchen.</string>
+    <string name="polish_worker_native_crash">Android hat einen Absturz der nativen Untertitel-Engine erfasst. Die Untertitel wurden angehalten.</string>
+    <string name="polish_worker_java_crash">Android hat einen Fehler im Untertiteldienst erfasst. Die Untertitel wurden angehalten.</string>
+    <string name="polish_worker_system_memory">Android hat den Untertiteldienst wegen Speichermangels beendet. Für einen neuen Versuch muss mehr RAM verfügbar sein.</string>
+    <string name="polish_worker_not_responding">Android hat einen nicht reagierenden Untertiteldienst erfasst. Ein erneuter Versuch ist möglich.</string>
+    <string name="polish_worker_waiting_audio">Warten auf Sender-Audio. Einen Sender starten, um die Untertitel zu erzeugen.</string>
 </resources>

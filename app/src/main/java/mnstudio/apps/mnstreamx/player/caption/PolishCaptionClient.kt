@@ -1,5 +1,7 @@
 package mnstudio.apps.mnstreamx.player.caption
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -12,18 +14,24 @@ import kotlinx.coroutines.channels.Channel
 import mnstudio.apps.mnstreamx.data.caption.CaptionDeviceInfo
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.*
+import mnstudio.apps.mnstreamx.domain.repository.CaptionDevice
 
-internal class PolishCaptionClient(private val context: Context) : PolishCaptionRunner {
-    private val armed = AtomicBoolean(false)
+internal class PolishCaptionClient(
+    private val context: Context,
+    private val memory: CaptionDevice = CaptionDeviceInfo(context, reserveSystemHeadroom = true)
+) : PolishCaptionRunner {
+    private val activation = PolishCaptionActivation()
     private val sequence = AtomicInteger()
-    private val memory = CaptionDeviceInfo(context, reserveSystemHeadroom = true)
-    override fun arm() = !armed.getAndSet(true)
+    override fun arm() = activation.arm()
 
     override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings, publish: (CaptionPipelineState) -> Unit) {
-        if (!armed.get()) {
-            publish(CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_PAUSED)))
+        val request = activation.request()
+        if (request == null) {
+            publish(activation.paused())
             return
         }
+        publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
+        val startedAt = System.currentTimeMillis()
         val result = try {
             val check = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
             if (check.allowed) Link(input, settings.target.tag, sequence.incrementAndGet(), publish).execute()
@@ -31,13 +39,44 @@ internal class PolishCaptionClient(private val context: Context) : PolishCaption
                 requiredMb = check.requiredMb, stage = check.stage, systemThresholdMb = check.systemThresholdMb))
         } catch (error: CancellationException) { throw error }
         catch (_: OutOfMemoryError) { CaptionPipelineState(CaptionProgress(CaptionStatus.LOW_MEMORY)) }
-        catch (_: Exception) { stopped() }
-        armed.set(false)
-        CaptionDiagnosticJournal.record("CAPTION_POLISH_END", 0, "status=" + result.progress.status.name)
-        publish(result)
+        catch (error: Exception) {
+            CaptionDiagnosticJournal.record("CAPTION_POLISH_FAILURE", 0, "type=" + error.javaClass.simpleName.take(32))
+            stopped(CaptionWorkerFailure.REQUEST_FAILED)
+        }
+        val reported = withContext(Dispatchers.IO) { describeExit(result, startedAt) }
+        currentCoroutineContext().ensureActive()
+        if (activation.complete(request, reported)) {
+            CaptionDiagnosticJournal.record("CAPTION_POLISH_END", 0,
+                "status=" + reported.progress.status.name)
+            reported.progress.workerFailure?.let {
+                CaptionDiagnosticJournal.record("CAPTION_POLISH_SERVICE", 0, "reason=" + it.name)
+            }
+            publish(reported)
+        }
     }
 
-    private fun stopped() = CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_STOPPED))
+    private fun describeExit(result: CaptionPipelineState, startedAt: Long): CaptionPipelineState {
+        val reason = result.progress.workerFailure
+        if (Build.VERSION.SDK_INT < 30 ||
+            reason !in setOf(CaptionWorkerFailure.DISCONNECTED, CaptionWorkerFailure.BINDING_DIED)) return result
+        return try {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return result
+            val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 12)
+                .filter { it.processName == context.packageName + ":polish_captions" && it.timestamp >= startedAt }
+                .maxByOrNull { it.timestamp } ?: return result
+            val detail = when (exit.reason) {
+                ApplicationExitInfo.REASON_LOW_MEMORY -> CaptionWorkerFailure.SYSTEM_MEMORY
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> CaptionWorkerFailure.NATIVE_CRASH
+                ApplicationExitInfo.REASON_CRASH -> CaptionWorkerFailure.JAVA_CRASH
+                ApplicationExitInfo.REASON_ANR -> CaptionWorkerFailure.NOT_RESPONDING
+                else -> return result
+            }
+            stopped(detail)
+        } catch (_: Exception) { result }
+    }
+
+    private fun stopped(reason: CaptionWorkerFailure) =
+        CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_STOPPED, workerFailure = reason))
 
     private inner class Link(
         private val input: CaptionAudioInput,
@@ -52,16 +91,22 @@ internal class PolishCaptionClient(private val context: Context) : PolishCaption
         private val closed = AtomicBoolean(false)
         @Volatile private var remote: Messenger? = null
         private val main = Handler(Looper.getMainLooper())
-        private val death = IBinder.DeathRecipient { main.post { disconnected() } }
+        private val death = IBinder.DeathRecipient { main.post { disconnected(CaptionWorkerFailure.DISCONNECTED) } }
         private val local = Messenger(Handler(Looper.getMainLooper()) { message ->
             if (!closed.get() && !done.isCompleted && message.arg1 == id) {
-                when (message.what) {
-                    PolishCaptionWire.READY -> ready.complete(Unit)
-                    PolishCaptionWire.LIMIT -> input.limitWindow(message.data.getInt("millis").coerceIn(2000, 5000))
-                    PolishCaptionWire.ACK -> acks.trySend(Unit)
-                    PolishCaptionWire.STATE -> PolishCaptionWire.read(message.data)?.let(publish)
-                    PolishCaptionWire.DONE -> done.complete(PolishCaptionWire.read(message.data) ?: stopped())
-                }
+                try {
+                    when (message.what) {
+                        PolishCaptionWire.READY -> ready.complete(Unit)
+                        PolishCaptionWire.LIMIT -> input.limitWindow(message.data.getInt("millis").coerceIn(2000, 5000))
+                        PolishCaptionWire.ACK -> acks.trySend(Unit)
+                        PolishCaptionWire.STATE -> {
+                            val state = PolishCaptionWire.read(message.data)
+                            if (state == null) disconnected(CaptionWorkerFailure.INVALID_RESPONSE) else publish(state)
+                        }
+                        PolishCaptionWire.DONE -> done.complete(PolishCaptionWire.read(message.data)
+                            ?: stopped(CaptionWorkerFailure.INVALID_RESPONSE))
+                    }
+                } catch (_: RuntimeException) { disconnected(CaptionWorkerFailure.INVALID_RESPONSE) }
             }
             true
         })
@@ -74,24 +119,26 @@ internal class PolishCaptionClient(private val context: Context) : PolishCaption
                 binder.linkToDeath(death, 0)
                 PolishCaptionWire.send(peer, PolishCaptionWire.START, id, local, Bundle().apply { putString("target", target) })
                 connected.complete(Unit)
-            } catch (_: RemoteException) { disconnected() }
+            } catch (_: RemoteException) { disconnected(CaptionWorkerFailure.DISCONNECTED) }
         }
-        override fun onServiceDisconnected(name: ComponentName) = disconnected()
-        override fun onBindingDied(name: ComponentName) = disconnected()
-        override fun onNullBinding(name: ComponentName) = disconnected()
-        private fun disconnected() {
-            done.complete(stopped())
+        override fun onServiceDisconnected(name: ComponentName) = disconnected(CaptionWorkerFailure.DISCONNECTED)
+        override fun onBindingDied(name: ComponentName) = disconnected(CaptionWorkerFailure.BINDING_DIED)
+        override fun onNullBinding(name: ComponentName) = disconnected(CaptionWorkerFailure.NULL_BINDING)
+        private fun disconnected(reason: CaptionWorkerFailure) {
+            done.complete(stopped(reason))
             connected.complete(Unit)
         }
 
         suspend fun execute(): CaptionPipelineState = coroutineScope {
             val intent = Intent(context, PolishCaptionService::class.java)
-            val flags = Context.BIND_AUTO_CREATE or Context.BIND_WAIVE_PRIORITY
-            // Service callbacks and unbinding run on Main so registration and disposal cannot race.
+            // Retain a live service binding while keeping playback above native caption work.
+            val flags = Context.BIND_AUTO_CREATE or Context.BIND_NOT_FOREGROUND or Context.BIND_NOT_PERCEPTIBLE
             var bound = false
             try {
                 withContext(Dispatchers.Main.immediate) { bound = context.bindService(intent, this@Link, flags) }
-                if (!bound || withTimeoutOrNull(12_000) { connected.await() } == null) return@coroutineScope stopped()
+                if (!bound) return@coroutineScope stopped(CaptionWorkerFailure.BIND_REJECTED)
+                if (withTimeoutOrNull(30_000) { connected.await() } == null)
+                    return@coroutineScope stopped(CaptionWorkerFailure.CONNECT_TIMEOUT)
                 val audio = launch {
                     ready.await()
                     val peer = remote ?: return@launch
@@ -104,10 +151,10 @@ internal class PolishCaptionClient(private val context: Context) : PolishCaption
                                 putLong("position", input.positionUs)
                             }
                             try { PolishCaptionWire.send(peer, PolishCaptionWire.AUDIO, id, local, data) }
-                            catch (_: RemoteException) { disconnected(); return@launch }
+                            catch (_: RemoteException) { disconnected(CaptionWorkerFailure.DISCONNECTED); return@launch }
                             acks.receive()
                         }
-                        done.complete(stopped())
+                        done.complete(stopped(CaptionWorkerFailure.AUDIO_ENDED))
                     }
                 }
                 try { done.await() } finally { audio.cancelAndJoin() }

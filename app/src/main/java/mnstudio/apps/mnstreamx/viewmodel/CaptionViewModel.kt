@@ -102,9 +102,10 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
             try {
                 repository.save(next)
                 state.value = state.value.copy(saving = false)
-                if (explicitPolish && polishRunner?.arm() == true && state.value.settings == next) {
+                if (explicitPolish) polishRunner?.arm()
+                if (explicitPolish && state.value.settings == next) {
                     activeKey = null
-                    reconcile()
+                    reconcile(waitForAudio = true)
                 }
             }
             catch (error: CancellationException) { throw error }
@@ -119,15 +120,20 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
     fun retry() {
         if (state.value.settings.translationBackend == TranslationBackend.OFFLINE_POLISH_VOSK) polishRunner?.arm()
         activeKey = null
-        reconcile()
+        reconcile(waitForAudio = true)
     }
     fun deviceStats(): CaptionDeviceStats? = device.snapshot()
-    private fun reconcile() {
+    private fun reconcile(waitForAudio: Boolean = false) {
         val settings = state.value.settings
         val current = input
         val key = if (state.value.loaded && settings.mode == CaptionMode.GENERATED && current != null && inputKey != null)
             ActiveKey(current, inputKey!!, settings.source, settings.target.tag,
                 settings.translationBackend, credentialsRevision) else null
+        if (waitForAudio && key == null && state.value.loaded && settings.mode == CaptionMode.GENERATED) {
+            activeKey = null
+            pipeline.waitForAudio()
+            return
+        }
         if (key == activeKey) return
         activeKey = key
         if (key == null) pipeline.stop() else pipeline.start(current!!, settings)

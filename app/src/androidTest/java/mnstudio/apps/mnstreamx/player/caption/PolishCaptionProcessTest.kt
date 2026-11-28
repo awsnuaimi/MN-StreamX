@@ -24,7 +24,7 @@ class PolishCaptionProcessTest {
         }
         val host = Process.myPid()
         val bound = context.bindService(Intent(context, PolishCaptionService::class.java), connection,
-            Context.BIND_AUTO_CREATE or Context.BIND_WAIVE_PRIORITY)
+            Context.BIND_AUTO_CREATE or Context.BIND_NOT_FOREGROUND or Context.BIND_NOT_PERCEPTIBLE)
         assertTrue(bound)
         try {
             assertTrue(connected.await(12, TimeUnit.SECONDS))

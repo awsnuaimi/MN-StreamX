@@ -2,4 +2,17 @@
 <resources>
     <string name="polish_worker_paused">الترجمة البولندية متوقفة مؤقتًا. اختر «إعادة محاولة التوليد» لتشغيلها.</string>
     <string name="polish_worker_stopped">توقفت خدمة الترجمة. يمكنك اختيار «إعادة محاولة التوليد» لتشغيلها مجددًا.</string>
+    <string name="polish_worker_bind_rejected">تعذّر تشغيل خدمة الترجمة. حاول مجددًا من زر إعادة المحاولة.</string>
+    <string name="polish_worker_connect_timeout">لم تتصل خدمة الترجمة خلال 30 ثانية. اختر إعادة المحاولة.</string>
+    <string name="polish_worker_disconnected">انقطع الاتصال بخدمة الترجمة. اختر إعادة المحاولة لتشغيلها مجددًا.</string>
+    <string name="polish_worker_binding_died">انتهى ربط خدمة الترجمة. اختر إعادة المحاولة لإنشاء اتصال جديد.</string>
+    <string name="polish_worker_null_binding">خدمة الترجمة لم تُرجع اتصالًا صالحًا. اختر إعادة المحاولة.</string>
+    <string name="polish_worker_invalid_response">وصل رد غير صالح من خدمة الترجمة. اختر إعادة المحاولة.</string>
+    <string name="polish_worker_audio_ended">توقف وصول صوت القناة إلى الترجمة. شغّل القناة ثم اختر إعادة المحاولة.</string>
+    <string name="polish_worker_request_failed">تعذّر تنفيذ طلب الترجمة. اختر إعادة المحاولة.</string>
+    <string name="polish_worker_native_crash">سجّل Android تعطلًا في المحرّك الأصلي لخدمة الترجمة. أُوقفت الترجمة لحماية المشغّل.</string>
+    <string name="polish_worker_java_crash">سجّل Android خطأ في خدمة الترجمة. أُوقفت الترجمة لحماية المشغّل.</string>
+    <string name="polish_worker_system_memory">أنهى Android خدمة الترجمة بسبب نقص الذاكرة. يحتاج تشغيلها إلى ذاكرة متاحة أكبر.</string>
+    <string name="polish_worker_not_responding">سجّل Android عدم استجابة خدمة الترجمة. يمكنك إعادة المحاولة.</string>
+    <string name="polish_worker_waiting_audio">بانتظار صوت القناة. شغّل قناة لبدء محاولة الترجمة.</string>
 </resources>

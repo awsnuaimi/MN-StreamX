@@ -2,4 +2,17 @@
 <resources>
     <string name="polish_worker_paused">Polish captions are paused. Select Retry to start them.</string>
     <string name="polish_worker_stopped">The caption service stopped. Select Retry to try again.</string>
+    <string name="polish_worker_bind_rejected">The caption service could not be started. Select Retry.</string>
+    <string name="polish_worker_connect_timeout">The caption service did not connect within 30 seconds. Select Retry.</string>
+    <string name="polish_worker_disconnected">The connection to the caption service was interrupted. Select Retry.</string>
+    <string name="polish_worker_binding_died">The caption service binding ended. Select Retry to reconnect.</string>
+    <string name="polish_worker_null_binding">The caption service did not provide a valid connection. Select Retry.</string>
+    <string name="polish_worker_invalid_response">The caption service sent an invalid response. Select Retry.</string>
+    <string name="polish_worker_audio_ended">The audio stream for captions ended. Start the channel and select Retry.</string>
+    <string name="polish_worker_request_failed">The caption request could not be completed. Select Retry.</string>
+    <string name="polish_worker_native_crash">Android recorded a native caption engine crash. Captions have been stopped.</string>
+    <string name="polish_worker_java_crash">Android recorded an error in the caption service. Captions have been stopped.</string>
+    <string name="polish_worker_system_memory">Android stopped the caption service due to low memory. More available RAM is needed to try again.</string>
+    <string name="polish_worker_not_responding">Android recorded an unresponsive caption service. You can retry.</string>
+    <string name="polish_worker_waiting_audio">Waiting for channel audio. Start a channel to begin generating captions.</string>
 </resources>

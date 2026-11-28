@@ -90,6 +90,60 @@ class CaptionViewModelTest {
         assertEquals(0, modelsRead)
     }
 
+    @Test fun selectingTheSavedPolishBackendRestartsAnAlreadyArmedRunner() = runTest(dispatcher) {
+        val repository = Repository().apply {
+            values.value = CaptionSettings(mode = CaptionMode.GENERATED, source = "pl",
+                translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)
+        }
+        var starts = 0
+        var armed = false
+        val runner = object : PolishCaptionRunner {
+            override fun arm(): Boolean { armed = true; return false }
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) {
+                starts++
+                publish(CaptionPipelineState(CaptionProgress(if (armed) CaptionStatus.LISTENING else CaptionStatus.POLISH_PAUSED)))
+            }
+        }
+        val vm = model(repository, runner)
+        vm.bind(Input(), "channel")
+        runCurrent()
+        assertEquals(1, starts)
+        vm.save(repository.values.value)
+        runCurrent()
+        assertEquals(2, starts)
+        assertEquals(CaptionStatus.LISTENING, vm.generated.value.progress.status)
+        assertEquals(0, modelsRead)
+    }
+
+    @Test fun retryFromHomeWaitsForChannelAudioThenStartsTheRequestedSession() = runTest(dispatcher) {
+        val repository = Repository().apply {
+            values.value = CaptionSettings(mode = CaptionMode.GENERATED, source = "pl",
+                translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)
+        }
+        var armed = false
+        var starts = 0
+        val runner = object : PolishCaptionRunner {
+            override fun arm(): Boolean { armed = true; return true }
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) {
+                starts++
+                publish(CaptionPipelineState(CaptionProgress(if (armed) CaptionStatus.LISTENING else CaptionStatus.POLISH_PAUSED)))
+            }
+        }
+        val vm = model(repository, runner)
+        runCurrent()
+        vm.retry()
+        runCurrent()
+        assertEquals(CaptionStatus.WAITING_AUDIO, vm.generated.value.progress.status)
+        assertEquals(0, starts)
+        vm.bind(Input(), "channel")
+        runCurrent()
+        assertEquals(CaptionStatus.LISTENING, vm.generated.value.progress.status)
+        assertEquals(1, starts)
+        assertEquals(0, modelsRead)
+    }
+
     @Test fun disabledAndEmbeddedModesNeverLoadModels() = runTest(dispatcher) {
         val repository = Repository(); val model = model(repository)
         model.bind(Input(), "channel"); runCurrent(); assertEquals(0, modelsRead)

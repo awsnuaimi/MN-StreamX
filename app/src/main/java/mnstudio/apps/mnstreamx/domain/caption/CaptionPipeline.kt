@@ -314,6 +314,11 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
         job = running
         return running
     }
+    fun waitForAudio() {
+        stop()
+        state.value = CaptionPipelineState(CaptionProgress(CaptionStatus.WAITING_AUDIO))
+    }
+
     /** Cancellation never waits for native work on the player thread. */
     fun stop() {
         generation++
