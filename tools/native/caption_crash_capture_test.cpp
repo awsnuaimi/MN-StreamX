@@ -136,5 +136,21 @@ int main(int argc, char** argv) {
         mnx::crash::locate(0x12340104, offset, name);
         assert(offset == 0x104 && std::string(name) == "libmnx-whisper.so");
     }
+    {
+        // A sealed file still permits writes but rejects shrinking. Verify that
+        // a recovered signal is invalidated when ftruncate cannot clear it.
+        int fd = memfd_create("mnx-capture-test", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+        assert(fd >= 0);
+        mnx::crash::Record result{};
+        result.magic[0] = 'M';
+        assert(pwrite(fd, &result, sizeof(result), 0) == sizeof(result));
+        assert(fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) == 0);
+        assert(mnx::crash::clearRecoveredRecord(fd));
+        char first = 'M';
+        assert(pread(fd, &first, 1, 0) == 1 && first == 0);
+        assert(lseek(fd, 0, SEEK_END) == sizeof(result));
+        close(fd);
+        assert(!mnx::crash::clearRecoveredRecord(-1));
+    }
     std::cout << "PASS: fatal signal delivery, previous handler, stage, reset, reopen, instruction PC\n";
 }
