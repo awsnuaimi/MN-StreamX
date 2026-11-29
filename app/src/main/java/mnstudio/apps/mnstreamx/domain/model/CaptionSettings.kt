@@ -40,4 +40,5 @@ enum class CaptionWorkerFailure {
 data class CaptionProgress(val status: CaptionStatus = CaptionStatus.OFF, val percent: Int? = null,
     val availableMb: Long? = null, val requiredMb: Long? = null,
     val stage: CaptionStage? = null, val elapsedMillis: Long? = null, val budgetMillis: Long? = null,
-    val systemThresholdMb: Long? = null, val workerFailure: CaptionWorkerFailure? = null) : java.io.Serializable
+    val systemThresholdMb: Long? = null, val workerFailure: CaptionWorkerFailure? = null,
+    val nativeCrash: mnstudio.apps.mnstreamx.domain.caption.CaptionNativeCrash? = null) : java.io.Serializable

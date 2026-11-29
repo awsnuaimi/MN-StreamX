@@ -19,7 +19,9 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     init { load() }
     private fun load(): Recognizer {
         recognizer?.let { return it }
+        if (model == null) CaptionNativeCheckpoint.mark("VOSK_MODEL")
         val candidate = model ?: Model(folder.absolutePath).also { model = it }
+        CaptionNativeCheckpoint.mark("VOSK_RECOGNIZER")
         try { return Recognizer(candidate, 16000f).also { recognizer = it; it.setWords(true) } }
         catch (error: Throwable) { releaseWorkingMemory(); throw error }
     }
@@ -31,7 +33,9 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
         require(language == modelLanguage && samples.size <= 96000)
-        val started = System.nanoTime(); val voice = load(); voice.reset()
+        val started = System.nanoTime(); val voice = load()
+        CaptionNativeCheckpoint.mark("VOSK_DECODE")
+        voice.reset()
         val parts = mutableListOf<String>()
         fun append(json: String) { JSONObject(json).optString("text").takeIf { it.isNotBlank() }?.let(parts::add) }
         var offset = 0
@@ -52,6 +56,7 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     }
     override fun cancel() { cancelled.set(true) }
     override fun releaseWorkingMemory() {
+        CaptionNativeCheckpoint.mark("VOSK_RELEASE")
         val previous = recognizer; recognizer = null; decoded = false
         try { previous?.close() } finally {
             val previousModel = model; model = null

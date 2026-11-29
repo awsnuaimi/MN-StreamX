@@ -21,6 +21,7 @@ internal class BergamotModelFiles(private val files: VerifiedModelFiles) {
                     CaptionModelIntegrity.requireSpace(folder, asset.size)
                     val temporary = File.createTempFile("bergamot-", ".unpack", folder)
                     try {
+                        CaptionNativeCheckpoint.mark("BERGAMOT_UNPACK")
                         native.unpack(folder.resolve(asset.packed.path).absolutePath, temporary.absolutePath, asset.size)
                         currentCoroutineContext().ensureActive()
                         if (!CaptionModelIntegrity.valid(temporary, decoded)) throw IOException("Decoded checksum mismatch")

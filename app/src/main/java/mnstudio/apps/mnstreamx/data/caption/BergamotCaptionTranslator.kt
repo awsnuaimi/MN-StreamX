@@ -43,6 +43,7 @@ internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
                     val check = device.assess(CaptionResourcePolicy.NATIVE_TEXT_COLD)
                     if (!check.allowed) throw CaptionMemoryException(check)
                     val folder = checkNotNull(folders[pack.id])
+                    CaptionNativeCheckpoint.mark("BERGAMOT_MODEL")
                     val pointer = native.create(folder.resolve(pack.file("model")).absolutePath,
                         folder.resolve(pack.file("vocab")).absolutePath, folder.resolve(pack.file("lex")).absolutePath)
                     check(pointer != 0L)
@@ -50,6 +51,7 @@ internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
                 }
                 val elapsed = (System.nanoTime() - started) / 1000000
                 if (elapsed >= 8000) throw TimeoutException()
+                CaptionNativeCheckpoint.mark("BERGAMOT_TRANSLATE")
                 output = native.translate(handle, output, (8000 - elapsed).toInt()).trim().take(2000)
                 currentCoroutineContext().ensureActive(); check(!cancelled.get())
                 if (!keepWarm() || step != route.last()) releaseWorkingMemory()
@@ -63,7 +65,10 @@ internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
     }
     override fun releaseWorkingMemory() {
         val pointer = synchronized(lock) { handle.also { handle = 0L; activePack = null } }
-        if (pointer != 0L) native.release(pointer)
+        if (pointer != 0L) {
+            CaptionNativeCheckpoint.mark("BERGAMOT_RELEASE")
+            native.release(pointer)
+        }
     }
     override fun cancel() { cancelled.set(true); synchronized(lock) { if (handle != 0L) native.cancel(handle) } }
     override fun close() { cancel(); releaseWorkingMemory(); folders.clear() }

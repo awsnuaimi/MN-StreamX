@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="caption_native_crash_summary">تعطل المحرّك الأصلي للترجمة\n%1$s</string>
+    <string name="caption_native_crash_details">تفاصيل تعطل الترجمة</string>
+</resources>
