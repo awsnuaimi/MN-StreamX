@@ -14,6 +14,7 @@ internal object PolishCaptionWire {
     const val STATE = 6
     const val DONE = 7
     const val LIMIT = 8
+    const val MEMORY = 9
     const val MAX_SAMPLES = 80_000
 
     fun send(to: Messenger, type: Int, id: Int, from: Messenger? = null, data: Bundle = Bundle()) {

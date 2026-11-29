@@ -37,8 +37,11 @@ enum class CaptionWorkerFailure {
     BIND_REJECTED, CONNECT_TIMEOUT, DISCONNECTED, BINDING_DIED, NULL_BINDING,
     INVALID_RESPONSE, AUDIO_ENDED, REQUEST_FAILED, NATIVE_CRASH, JAVA_CRASH, SYSTEM_MEMORY, NOT_RESPONDING
 }
+enum class CaptionMemoryOrigin { ADMISSION, WORKING_SET, TRIM, LOW_MEMORY_CALLBACK, ALLOCATION }
 data class CaptionProgress(val status: CaptionStatus = CaptionStatus.OFF, val percent: Int? = null,
     val availableMb: Long? = null, val requiredMb: Long? = null,
     val stage: CaptionStage? = null, val elapsedMillis: Long? = null, val budgetMillis: Long? = null,
     val systemThresholdMb: Long? = null, val workerFailure: CaptionWorkerFailure? = null,
-    val nativeCrash: mnstudio.apps.mnstreamx.domain.caption.CaptionNativeCrash? = null) : java.io.Serializable
+    val nativeCrash: mnstudio.apps.mnstreamx.domain.caption.CaptionNativeCrash? = null,
+    val memoryOrigin: CaptionMemoryOrigin? = null, val trimLevel: Int? = null,
+    val systemLowMemory: Boolean? = null) : java.io.Serializable

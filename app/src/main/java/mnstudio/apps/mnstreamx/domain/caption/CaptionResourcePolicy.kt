@@ -7,7 +7,7 @@ import java.io.IOException
 /** A RAM decision, independent of the bytes available for downloading files. */
 data class CaptionResourceCheck(val allowed: Boolean, val failure: CaptionStatus = CaptionStatus.LOW_MEMORY,
     val availableMb: Long? = null, val requiredMb: Long? = null,
-    val stage: CaptionStage? = null, val systemThresholdMb: Long? = null)
+    val stage: CaptionStage? = null, val systemThresholdMb: Long? = null, val systemLowMemory: Boolean? = null)
 
 object CaptionResourcePolicy {
     const val MIB = 1048576L
@@ -73,7 +73,7 @@ object CaptionResourcePolicy {
         // The system pressure signal also vetoes admission independently of the estimate.
         return CaptionResourceCheck(!systemLowMemory && available > required,
             if (systemLowMemory) CaptionStatus.MEMORY_PRESSURE else CaptionStatus.LOW_MEMORY,
-            available / MIB, ceilingMb(required), stage, ceilingMb(systemThresholdBytes.coerceAtLeast(0)))
+            available / MIB, ceilingMb(required), stage, ceilingMb(systemThresholdBytes.coerceAtLeast(0)), systemLowMemory)
     }
     fun ceilingMb(bytes: Long) = bytes / MIB + if (bytes % MIB == 0L) 0 else 1
 }

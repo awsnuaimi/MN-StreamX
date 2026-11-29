@@ -39,9 +39,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
         fun ramAllowed(stage: String, release: (() -> Unit)? = null): Boolean {
             var check = device.assess(stage)
             if (!check.allowed && release != null) { release(); check = device.assess(stage) }
-            if (!check.allowed && generation == token) state.value = CaptionPipelineState(CaptionProgress(
-                check.failure, availableMb = check.availableMb, requiredMb = check.requiredMb,
-                stage = check.stage, systemThresholdMb = check.systemThresholdMb))
+            if (!check.allowed && generation == token) state.value = CaptionPipelineState(CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.WORKING_SET))
             return check.allowed
         }
         val backend = settings.translationBackend
@@ -292,13 +290,12 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
             }
             catch (error: CaptionMemoryException) {
                 CaptionDiagnosticJournal.record("CAPTION_FAILURE", 0, "type=memory")
-                if (generation == token) state.value = CaptionPipelineState(CaptionProgress(error.check.failure,
-                    availableMb = error.check.availableMb, requiredMb = error.check.requiredMb,
-                    stage = error.check.stage, systemThresholdMb = error.check.systemThresholdMb))
+                if (generation == token) state.value = CaptionPipelineState(CaptionMemoryPressure.progress(error.check, CaptionMemoryOrigin.WORKING_SET))
             }
             catch (_: OutOfMemoryError) {
                 CaptionDiagnosticJournal.record("CAPTION_FAILURE", 0, "type=oom")
-                status(CaptionStatus.LOW_MEMORY)
+                if (generation == token) state.value = CaptionPipelineState(CaptionProgress(CaptionStatus.LOW_MEMORY,
+                    memoryOrigin = CaptionMemoryOrigin.ALLOCATION))
             }
             catch (_: LinkageError) {
                 CaptionDiagnosticJournal.record("CAPTION_FAILURE", 0, "type=native_link")

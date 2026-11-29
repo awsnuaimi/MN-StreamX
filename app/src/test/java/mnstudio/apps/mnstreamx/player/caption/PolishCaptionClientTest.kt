@@ -76,6 +76,9 @@ class PolishCaptionClientTest {
         fun connect() = connection.onServiceConnected(component, service.binder)
         fun disconnect() = connection.onServiceDisconnected(component)
         fun failNullBinding() = connection.onNullBinding(component)
+        fun memoryEvent(progress: CaptionProgress) =
+            PolishCaptionWire.send(client, PolishCaptionWire.MEMORY, id,
+                data = PolishCaptionWire.state(CaptionPipelineState(progress)))
         fun finish(state: CaptionPipelineState) =
             PolishCaptionWire.send(client, PolishCaptionWire.DONE, id, data = PolishCaptionWire.state(state))
     }
@@ -133,6 +136,32 @@ class PolishCaptionClientTest {
         retry.join()
         assertEquals(CaptionStatus.LOW_STORAGE, states.last().progress.status)
         assertEquals(2, context.unbinds)
+    }
+
+    @Test fun anAcceptedTrimEventIsLoggedWithoutReplacingTheRunningCaptionState() = runTest(dispatcher) {
+        CaptionDiagnosticJournal.clear()
+        try {
+            val context = Binding()
+            val client = PolishCaptionClient(context, CaptionDevice { true })
+            var state = CaptionPipelineState()
+            client.arm()
+            val job = launch { client.run(Input(), settings) { state = it } }
+            pump()
+            context.connect()
+            pump()
+            context.memoryEvent(CaptionMemoryPressure.progress(
+                CaptionResourceCheck(true, availableMb = 636, requiredMb = 288, systemThresholdMb = 160),
+                CaptionMemoryOrigin.TRIM, 80, CaptionStatus.MEMORY_PRESSURE))
+            pump()
+            assertTrue(job.isActive)
+            assertEquals(CaptionStatus.LISTENING, state.progress.status)
+            assertTrue(CaptionDiagnosticJournal.snapshot().any {
+                it.contains("source=TRIM,action=continue,level=80")
+            })
+            context.disconnect()
+            pump()
+            job.join()
+        } finally { CaptionDiagnosticJournal.clear() }
     }
 
     @Test fun memoryRefusalRetainsItsNumbersAfterAPlayerRebinding() = runTest(dispatcher) {
