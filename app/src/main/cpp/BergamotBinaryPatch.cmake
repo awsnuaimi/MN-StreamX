@@ -1,0 +1,53 @@
+# Patch the pinned Marian reader; model names and shapes are not naturally aligned.
+function(mnx_patch_bergamot_binary root)
+    set(path "${root}/src/common/binary.cpp")
+    file(READ "${path}" content)
+    if(NOT content MATCHES "MNX_BINARY_ALIGNMENT_V1")
+        set(old "uint64_t binaryFileVersion = *get<uint64_t>(current);")
+        set(new "uint64_t binaryFileVersion = mnx::readBinaryValue<uint64_t>(current);")
+        string(FIND "${content}" "${old}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned Marian binary version reader changed")
+        endif()
+        string(REPLACE "${old}" "${new}" content "${content}")
+
+        set(old "uint64_t numHeaders = *get<uint64_t>(current);")
+        set(new "uint64_t numHeaders = mnx::readBinaryValue<uint64_t>(current);")
+        string(FIND "${content}" "${old}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned Marian binary header count reader changed")
+        endif()
+        string(REPLACE "${old}" "${new}" content "${content}")
+
+        set(old "const Header* headers = get<Header>(current, numHeaders);")
+        set(new "const auto headers = mnx::readBinaryArray<Header>(current, numHeaders);")
+        string(FIND "${content}" "${old}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned Marian binary header reader changed")
+        endif()
+        string(REPLACE "${old}" "${new}" content "${content}")
+
+        set(old [=[    const int* arr = get<int>(current, len);            // read shape
+    totalBytesLoaded += len * sizeof(int);              // Account for shape bytes
+    std::copy(arr, arr + len, items[i].shape.begin());  // copy to Item::shape]=])
+        set(new [=[    std::memcpy(items[i].shape.data(), get<char>(current, len * sizeof(int)), len * sizeof(int));
+    totalBytesLoaded += len * sizeof(int);              // Account for shape bytes]=])
+        string(FIND "${content}" "${old}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned Marian binary shape reader changed")
+        endif()
+        string(REPLACE "${old}" "${new}" content "${content}")
+
+        set(old "uint64_t offset = *get<uint64_t>(current);")
+        set(new "uint64_t offset = mnx::readBinaryValue<uint64_t>(current);")
+        string(FIND "${content}" "${old}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned Marian binary padding reader changed")
+        endif()
+        string(REPLACE "${old}" "${new}" content "${content}")
+        string(PREPEND content "#include \"mnx_binary_read.h\"\n// MNX_BINARY_ALIGNMENT_V1\n")
+        file(WRITE "${path}" "${content}")
+    endif()
+    configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BergamotBinaryRead.h"
+        "${root}/src/common/mnx_binary_read.h" COPYONLY)
+endfunction()

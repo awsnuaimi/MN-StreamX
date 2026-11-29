@@ -1,5 +1,7 @@
+include(${CMAKE_CURRENT_LIST_DIR}/BergamotBinaryPatch.cmake)
 function(mnx_patch_bergamot source)
     set(root "${source}/inference/marian-fork")
+    mnx_patch_bergamot_binary("${root}")
     if(ANDROID_ABI MATCHES "^(armeabi-v7a|arm64-v8a)$")
         set(path "${root}/CMakeLists.txt")
         file(READ "${path}" content)
