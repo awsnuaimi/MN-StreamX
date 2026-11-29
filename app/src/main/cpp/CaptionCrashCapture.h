@@ -100,9 +100,16 @@ inline unsigned record(int number, siginfo_t* info, void* context) {
     locate(lr, result.lrOffset, result.lrModule);
     // pwrite is async-signal-safe. Do not allocate, log, unwind, or call JNI here.
     // One bounded write; a short/interrupted write is rejected by the reader.
-    (void)pwrite(fd, &result, sizeof(result), 0);
+    const ssize_t written = pwrite(fd, &result, sizeof(result), 0);
     fileAccess.clear(std::memory_order_release);
-    return ticket;
+    return written == static_cast<ssize_t>(sizeof(result)) ? ticket : 0;
+}
+inline bool clearRecoveredRecord(int fd) {
+    if (ftruncate(fd, 0) == 0) return true;
+    // If truncation is unavailable, invalidate the magic so a recovered fault
+    // cannot be mistaken for a fatal one. This is still a bounded, safe write.
+    const char invalidMagic = 0;
+    return pwrite(fd, &invalidMagic, sizeof(invalidMagic), 0) == sizeof(invalidMagic);
 }
 inline void handle(int number, siginfo_t* info, void* context) {
     const int savedErrno = errno;
@@ -131,7 +138,9 @@ inline void handle(int number, siginfo_t* info, void* context) {
             (action.sa_flags & SA_SIGINFO) && action.sa_sigaction == handle && ticket != 0 &&
             !fileAccess.test_and_set(std::memory_order_acquire)) {
             const int fd = descriptor.load(std::memory_order_relaxed);
-            if (generation.load(std::memory_order_relaxed) == ticket && fd >= 0) (void)ftruncate(fd, 0);
+            // Best effort: diagnostic I/O must not interrupt the existing handler.
+            if (generation.load(std::memory_order_relaxed) == ticket && fd >= 0)
+                (void)clearRecoveredRecord(fd);
             fileAccess.clear(std::memory_order_release);
         }
         errno = handlerErrno;
