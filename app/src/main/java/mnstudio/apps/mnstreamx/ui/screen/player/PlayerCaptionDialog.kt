@@ -190,6 +190,14 @@ internal fun PlayerCaptionDialog(model: CaptionViewModel, embedded: EmbeddedCapt
                     }
                     if (settings.mode == CaptionMode.GENERATED) {
                         item { Text(captionStatusText(generated.progress), style = MaterialTheme.typography.bodyMedium) }
+                        generated.progress.nativeCrash?.let { crash ->
+                            item {
+                                Text(stringResource(R.string.caption_native_crash_details),
+                                    style = MaterialTheme.typography.titleSmall)
+                                Text(crash.report(), style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.testTag("caption-native-crash-details"))
+                            }
+                        }
                         generated.timing?.let { timing ->
                             item { Text(stringResource(R.string.caption_timing, timing.audioMillis, timing.speechMillis,
                                 timing.translationMillis, timing.memoryMillis), style = MaterialTheme.typography.bodySmall) }

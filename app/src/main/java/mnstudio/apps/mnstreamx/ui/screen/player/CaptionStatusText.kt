@@ -7,6 +7,9 @@ import mnstudio.apps.mnstreamx.domain.model.*
 
 @Composable
 internal fun captionStatusText(value: CaptionProgress): String {
+    if (value.workerFailure == CaptionWorkerFailure.NATIVE_CRASH && value.nativeCrash != null) {
+        return stringResource(R.string.caption_native_crash_summary, value.nativeCrash.summary())
+    }
     if (value.status == CaptionStatus.POLISH_STOPPED && value.workerFailure != null) {
         return stringResource(when (value.workerFailure) {
             CaptionWorkerFailure.NATIVE_CRASH -> R.string.polish_worker_native_crash
