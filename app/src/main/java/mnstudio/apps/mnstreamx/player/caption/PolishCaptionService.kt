@@ -62,6 +62,7 @@ class PolishCaptionService : Service() {
             val session = Session(message.arg1, sender)
             try { sender.binder.linkToDeath(session.death, 0) } catch (_: RemoteException) { return true }
             active = session
+            CaptionNativeCheckpoint.configure(this, message.data.getString("crashToken"))
             val settings = CaptionSettings(mode = CaptionMode.GENERATED, source = "pl", target = target,
                 translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)
             val running = pipeline.start(session, settings)

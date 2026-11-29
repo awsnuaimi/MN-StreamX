@@ -3,6 +3,9 @@ package mnstudio.apps.mnstreamx.player.caption
 import android.app.Application
 import android.content.*
 import android.os.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCrashFiles
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.*
@@ -44,6 +47,7 @@ class PolishCaptionClientTest {
         lateinit var connection: ServiceConnection
         private val component = ComponentName(this, PolishCaptionService::class.java)
         var target: String? = null
+        var crashToken: String? = null
         var audio = 0
         private var id = 0
         private lateinit var client: Messenger
@@ -53,6 +57,7 @@ class PolishCaptionClientTest {
                     id = message.arg1
                     client = message.replyTo
                     target = message.data.getString("target")
+                    crashToken = message.data.getString("crashToken")
                     PolishCaptionWire.send(client, PolishCaptionWire.STATE, id,
                         data = PolishCaptionWire.state(CaptionPipelineState(CaptionProgress(CaptionStatus.LISTENING))))
                     PolishCaptionWire.send(client, PolishCaptionWire.READY, id)
@@ -215,4 +220,81 @@ class PolishCaptionClientTest {
         assertEquals(CaptionWorkerFailure.NULL_BINDING, state.progress.workerFailure)
         assertEquals(1, context.unbinds)
     }
+
+    private fun nativeRecord() = ByteBuffer.allocate(168).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put(byteArrayOf(77, 78, 88, 67, 82, 49, 0, 0))
+        putInt(7); putInt(1); putInt(101); putInt(8)
+        putLong(0x1234); putLong(0)
+        put("libmnx-whisper.so".toByteArray().copyOf(64)); put(ByteArray(64))
+    }.array()
+
+    @Test @Config(sdk = [30])
+    fun android11UsesTheNativeRecordWhenSystemSignalAndTraceAreUnavailable() = runTest(dispatcher) {
+        val context = Binding()
+        val client = PolishCaptionClient(context, CaptionDevice { true })
+        var state = CaptionPipelineState()
+        client.arm()
+        val job = launch { client.run(Input(), settings) { state = it } }
+        pump(); context.connect(); pump()
+        val file = checkNotNull(CaptionNativeCrashFiles.resolve(context, context.crashToken))
+        file.writeBytes(nativeRecord())
+        context.disconnect(); pump(); job.join()
+        assertEquals(CaptionWorkerFailure.NATIVE_CRASH, state.progress.workerFailure)
+        val crash = checkNotNull(state.progress.nativeCrash)
+        assertEquals(7, crash.signal)
+        assertEquals("BERGAMOT_TRANSLATE", crash.stage)
+        assertEquals(listOf("libmnx-whisper.so +0x1234 pc"), crash.frames)
+        assertTrue(CaptionDiagnosticJournal.snapshot().any { it.contains("status=RECORDED,version=1") })
+        assertFalse(file.exists())
+    }
+
+    @Test fun anEarlierRunCannotSupplyTheNewWorkersCrashRecord() = runTest(dispatcher) {
+        val context = Binding()
+        val earlier = CaptionNativeCrashFiles(context)
+        val file = checkNotNull(CaptionNativeCrashFiles.resolve(context, earlier.token))
+        try {
+            file.writeBytes(nativeRecord())
+            val client = PolishCaptionClient(context, CaptionDevice { true })
+            var state = CaptionPipelineState()
+            client.arm()
+            val job = launch { client.run(Input(), settings) { state = it } }
+            pump(); context.connect(); pump()
+            assertNotEquals(earlier.token, context.crashToken)
+            context.disconnect(); pump(); job.join()
+            assertEquals(CaptionWorkerFailure.DISCONNECTED, state.progress.workerFailure)
+            assertNull(state.progress.nativeCrash)
+        } finally { earlier.clear() }
+    }
+
+
+    @Test fun partialAndInvalidNativeWritesDoNotBecomeCrashReports() = runTest(dispatcher) {
+        val context = Binding()
+        val client = PolishCaptionClient(context, CaptionDevice { true })
+        for (bytes in listOf(nativeRecord().copyOf(32), nativeRecord().copyOf(169), ByteArray(168))) {
+            var state = CaptionPipelineState()
+            client.arm()
+            val job = launch { client.run(Input(), settings) { state = it } }
+            pump(); context.connect(); pump()
+            val file = checkNotNull(CaptionNativeCrashFiles.resolve(context, context.crashToken))
+            file.writeBytes(bytes)
+            context.disconnect(); pump(); job.join()
+            assertEquals(CaptionWorkerFailure.DISCONNECTED, state.progress.workerFailure)
+            assertNull(state.progress.nativeCrash)
+            assertFalse(file.exists())
+        }
+    }
+
+    @Test fun cancellingARequestDeletesItsPrivateNativeRecord() = runTest(dispatcher) {
+        val context = Binding()
+        val client = PolishCaptionClient(context, CaptionDevice { true })
+        client.arm()
+        val job = launch { client.run(Input(), settings) {} }
+        pump(); context.connect(); pump()
+        val file = checkNotNull(CaptionNativeCrashFiles.resolve(context, context.crashToken))
+        file.writeBytes(ByteArray(0))
+        job.cancel(); pump(); job.join()
+        assertFalse(file.exists())
+        assertEquals(1, context.unbinds)
+    }
+
 }

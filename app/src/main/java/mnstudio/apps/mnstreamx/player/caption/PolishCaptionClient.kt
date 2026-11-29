@@ -13,6 +13,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import mnstudio.apps.mnstreamx.data.caption.CaptionDeviceInfo
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCheckpoint
+import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCrashFiles
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.*
 import mnstudio.apps.mnstreamx.domain.repository.CaptionDevice
@@ -34,40 +35,51 @@ internal class PolishCaptionClient(
         publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
         val startedNanos = System.nanoTime()
         val startedAt = System.currentTimeMillis()
-        val result = try {
-            val check = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
-            if (check.allowed) Link(input, settings.target.tag, sequence.incrementAndGet(), publish).execute()
-            else CaptionPipelineState(CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.ADMISSION))
-        } catch (error: CancellationException) { throw error }
-        catch (_: OutOfMemoryError) { CaptionPipelineState(CaptionProgress(CaptionStatus.LOW_MEMORY,
-            memoryOrigin = CaptionMemoryOrigin.ALLOCATION)) }
-        catch (error: Exception) {
-            CaptionDiagnosticJournal.record("CAPTION_POLISH_FAILURE", 0, "type=" + error.javaClass.simpleName.take(32))
-            stopped(CaptionWorkerFailure.REQUEST_FAILED)
-        }
-        val reported = withContext(Dispatchers.IO) { describeExit(result, startedAt) }
-        currentCoroutineContext().ensureActive()
-        if (activation.complete(request, reported)) {
-            CaptionMemoryPressure.record(reported.progress, "stop")
-            CaptionDiagnosticJournal.record("CAPTION_POLISH_END", (System.nanoTime() - startedNanos) / 1_000_000,
-                "status=" + reported.progress.status.name)
-            reported.progress.workerFailure?.let {
-                CaptionDiagnosticJournal.record("CAPTION_POLISH_SERVICE", 0, "reason=" + it.name)
+        val capture = CaptionNativeCrashFiles(context)
+        try {
+            val result = try {
+                val check = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
+                if (check.allowed) Link(input, settings.target.tag, sequence.incrementAndGet(), publish, capture.token).execute()
+                else CaptionPipelineState(CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.ADMISSION))
+            } catch (error: CancellationException) { throw error }
+            catch (_: OutOfMemoryError) { CaptionPipelineState(CaptionProgress(CaptionStatus.LOW_MEMORY,
+                memoryOrigin = CaptionMemoryOrigin.ALLOCATION)) }
+            catch (error: Exception) {
+                CaptionDiagnosticJournal.record("CAPTION_POLISH_FAILURE", 0, "type=" + error.javaClass.simpleName.take(32))
+                stopped(CaptionWorkerFailure.REQUEST_FAILED)
             }
-            publish(reported)
-        }
+            val reported = withContext(Dispatchers.IO) { describeExit(result, startedAt, capture) }
+            currentCoroutineContext().ensureActive()
+            if (activation.complete(request, reported)) {
+                CaptionMemoryPressure.record(reported.progress, "stop")
+                CaptionDiagnosticJournal.record("CAPTION_POLISH_END", (System.nanoTime() - startedNanos) / 1_000_000,
+                    "status=" + reported.progress.status.name)
+                reported.progress.workerFailure?.let {
+                    CaptionDiagnosticJournal.record("CAPTION_POLISH_SERVICE", 0, "reason=" + it.name)
+                }
+                publish(reported)
+            }
+        } finally { capture.clear() }
     }
 
-    private fun describeExit(result: CaptionPipelineState, startedAt: Long): CaptionPipelineState {
+    private fun describeExit(result: CaptionPipelineState, startedAt: Long, capture: CaptionNativeCrashFiles): CaptionPipelineState {
         val reason = result.progress.workerFailure
-        if (Build.VERSION.SDK_INT < 30 ||
-            reason !in setOf(CaptionWorkerFailure.DISCONNECTED, CaptionWorkerFailure.BINDING_DIED)) return result
+        if (reason !in setOf(CaptionWorkerFailure.DISCONNECTED, CaptionWorkerFailure.BINDING_DIED)) return result
+        val recorded = capture.read()
+        CaptionDiagnosticJournal.record("CAPTION_NATIVE_CAPTURE", 0,
+            if (recorded != null) "status=RECORDED,version=1" else "status=NO_RECORD,version=1")
+        if (recorded != null) CaptionDiagnosticJournal.record("CAPTION_NATIVE_CODE", 0, "code=" + recorded.code)
+        if (Build.VERSION.SDK_INT < 30) return recorded?.let {
+            nativeStopped(CaptionNativeCrash(it.stage, it.signal, abi(), it.frames))
+        } ?: result
         return try {
-            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return result
-            val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 12)
-                .filter { it.processName == context.packageName + ":polish_captions" && it.timestamp >= startedAt }
-                .maxByOrNull { it.timestamp } ?: return result
-            val detail = when (exit.reason) {
+            val exit = if (Build.VERSION.SDK_INT >= 30) {
+                val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                try { manager?.getHistoricalProcessExitReasons(context.packageName, 0, 12)
+                    ?.filter { it.processName == context.packageName + ":polish_captions" && it.timestamp >= startedAt }
+                    ?.maxByOrNull { it.timestamp } } catch (_: RuntimeException) { null }
+            } else null
+            val detail = if (recorded != null) CaptionWorkerFailure.NATIVE_CRASH else when (exit?.reason) {
                 ApplicationExitInfo.REASON_LOW_MEMORY -> CaptionWorkerFailure.SYSTEM_MEMORY
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> CaptionWorkerFailure.NATIVE_CRASH
                 ApplicationExitInfo.REASON_CRASH -> CaptionWorkerFailure.JAVA_CRASH
@@ -75,29 +87,36 @@ internal class PolishCaptionClient(
                 else -> return result
             }
             if (detail != CaptionWorkerFailure.NATIVE_CRASH) return stopped(detail)
-            val trace = if (Build.VERSION.SDK_INT >= 31) {
+            val trace = if (Build.VERSION.SDK_INT >= 31 && exit?.reason == ApplicationExitInfo.REASON_CRASH_NATIVE &&
+                (recorded == null || exit.pid == recorded.pid)) {
                 try { exit.traceInputStream?.use(CaptionNativeTombstone::read) }
                 catch (_: OutOfMemoryError) { null }
                 catch (_: Exception) { null }
             } else null
             val crash = CaptionNativeCrash(
-                stage = try { CaptionNativeCheckpoint.read(exit.processStateSummary) }
+                stage = recorded?.stage ?: try { CaptionNativeCheckpoint.read(exit?.processStateSummary) }
                     catch (_: RuntimeException) { "UNKNOWN" },
-                signal = trace?.signal?.takeIf { it > 0 } ?: exit.status,
-                abi = (if (android.os.Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS
-                    else Build.SUPPORTED_32_BIT_ABIS).firstOrNull() ?: "unknown",
-                frames = trace?.frames.orEmpty(),
+                signal = trace?.signal?.takeIf { it > 0 } ?: recorded?.signal ?: exit?.status ?: 0,
+                abi = abi(),
+                frames = trace?.frames?.takeIf { it.isNotEmpty() } ?: recorded?.frames.orEmpty(),
                 allocationFailure = trace?.allocationFailure == true
             )
-            CaptionDiagnosticJournal.record("CAPTION_NATIVE_CRASH", 0, "signal=" + crash.signal + ",stage=" + crash.stage)
-            CaptionDiagnosticJournal.record("CAPTION_NATIVE_ABI", 0, "abi=" + crash.abi)
-            crash.frames.take(8).forEach { frame ->
-                CaptionDiagnosticJournal.record("CAPTION_NATIVE_FRAME", 0,
-                    frame.replace(Regex("[^a-zA-Z0-9_=, -]"), "_").take(64))
-            }
-            CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_STOPPED,
-                workerFailure = detail, nativeCrash = crash))
+            nativeStopped(crash)
         } catch (_: Exception) { result }
+    }
+
+    private fun abi() = (if (android.os.Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS
+        else Build.SUPPORTED_32_BIT_ABIS).firstOrNull() ?: "unknown"
+
+    private fun nativeStopped(crash: CaptionNativeCrash): CaptionPipelineState {
+        CaptionDiagnosticJournal.record("CAPTION_NATIVE_CRASH", 0, "signal=" + crash.signal + ",stage=" + crash.stage)
+        CaptionDiagnosticJournal.record("CAPTION_NATIVE_ABI", 0, "abi=" + crash.abi)
+        crash.frames.take(8).forEach { frame ->
+            CaptionDiagnosticJournal.record("CAPTION_NATIVE_FRAME", 0,
+                frame.replace(Regex("[^a-zA-Z0-9_=, -]"), "_").take(64))
+        }
+        return CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_STOPPED,
+            workerFailure = CaptionWorkerFailure.NATIVE_CRASH, nativeCrash = crash))
     }
 
     private fun stopped(reason: CaptionWorkerFailure) =
@@ -107,7 +126,8 @@ internal class PolishCaptionClient(
         private val input: CaptionAudioInput,
         private val target: String,
         private val id: Int,
-        private val publish: (CaptionPipelineState) -> Unit
+        private val publish: (CaptionPipelineState) -> Unit,
+        private val crashToken: String
     ) : ServiceConnection {
         private val connected = CompletableDeferred<Unit>()
         private val ready = CompletableDeferred<Unit>()
@@ -145,7 +165,9 @@ internal class PolishCaptionClient(
             remote = peer
             try {
                 binder.linkToDeath(death, 0)
-                PolishCaptionWire.send(peer, PolishCaptionWire.START, id, local, Bundle().apply { putString("target", target) })
+                PolishCaptionWire.send(peer, PolishCaptionWire.START, id, local, Bundle().apply {
+                    putString("target", target); putString("crashToken", crashToken)
+                })
                 connected.complete(Unit)
             } catch (_: RemoteException) { disconnected(CaptionWorkerFailure.DISCONNECTED) }
         }

@@ -90,6 +90,7 @@ android {
             if (stableSigningReady) signingConfig signingConfigs.stable
         }
         release {
+            ndk { debugSymbolLevel 'SYMBOL_TABLE' }
             debuggable false
             minifyEnabled false
             if (stableSigningReady) signingConfig signingConfigs.stable

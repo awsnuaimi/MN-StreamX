@@ -14,6 +14,7 @@ data class CaptionNativeCrash(
             4 -> "SIGILL"
             6 -> "SIGABRT"
             7 -> "SIGBUS"
+            8 -> "SIGFPE"
             11 -> "SIGSEGV"
             else -> "signal"
         }
