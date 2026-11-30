@@ -2,4 +2,5 @@
     <string name="caption_adapting">Shortening audio windows after a processing delay.</string>
     <string name="caption_adapting_details">Adapting — %1$s: processing took %2$d ms; budget %3$d ms.</string>
     <string name="caption_translation_delayed">Translation to the selected language is temporarily delayed. Retrying.</string>
+    <string name="caption_waiting_memory">Captions are paused. Generation retries automatically when enough RAM is available.</string>
 </resources>

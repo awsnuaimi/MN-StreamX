@@ -154,20 +154,89 @@ class PolishCaptionClientTest {
             pump()
             context.connect()
             pump()
-            context.memoryEvent(CaptionMemoryPressure.progress(
+            context.memoryEvent(CaptionMemoryPressure.callbackProgress(
                 CaptionResourceCheck(true, availableMb = 636, requiredMb = 288, systemThresholdMb = 160),
-                CaptionMemoryOrigin.TRIM, 80, CaptionStatus.MEMORY_PRESSURE))
+                15, null))
             pump()
             assertTrue(job.isActive)
             assertEquals(CaptionStatus.LISTENING, state.progress.status)
             assertTrue(CaptionDiagnosticJournal.snapshot().any {
-                it.contains("source=TRIM,action=continue,level=80")
+                it.contains("source=TRIM,action=continue,level=15")
             })
             context.disconnect()
             pump()
             job.join()
         } finally { CaptionDiagnosticJournal.clear() }
     }
+
+    @Test fun runtimePressureClosesAudioAndOnlyRestartsAfterTwoHealthyChecks() = runTest(dispatcher) {
+        val context = Binding()
+        val input = Input()
+        var enoughMemory = true
+        val client = PolishCaptionClient(context, CaptionDevice { enoughMemory })
+        var state = CaptionPipelineState()
+        client.arm()
+        val job = launch { client.run(input, settings) { state = it } }
+        pump()
+        context.connect()
+        pump()
+        enoughMemory = false
+        context.finish(pressure())
+        pump()
+        assertTrue(input.closed)
+        assertEquals(CaptionStatus.WAITING_MEMORY, state.progress.status)
+        assertEquals(1, context.unbinds)
+        advanceTimeBy(3000); pump()
+        enoughMemory = true
+        advanceTimeBy(3000); pump()
+        enoughMemory = false
+        advanceTimeBy(3000); pump()
+        enoughMemory = true
+        advanceTimeBy(3000); pump()
+        assertEquals(1, context.binds)
+        advanceTimeBy(3000); pump()
+        assertEquals(2, context.binds)
+        context.connect()
+        pump()
+        input.frames.send(AudioWindow(FloatArray(32_000), 100_000L))
+        pump()
+        assertEquals(1, context.audio)
+        assertEquals(CaptionStatus.LISTENING, state.progress.status)
+        job.cancelAndJoin()
+        assertEquals(2, context.unbinds)
+    }
+
+    @Test fun persistentPressureEndsRecoveryWithoutRebinding() = runTest(dispatcher) {
+        val context = Binding()
+        var availableMb = 615L
+        val device = object : CaptionDevice {
+            override fun canRun(target: String) = assess(target).allowed
+            override fun assess(target: String) = CaptionResourcePolicy.memory(target,
+                availableMb * CaptionResourcePolicy.MIB, 64 * CaptionResourcePolicy.MIB,
+                false, reserveSystemHeadroom = true)
+        }
+        val client = PolishCaptionClient(context, device)
+        var state = CaptionPipelineState()
+        client.arm()
+        val job = launch { client.run(Input(), settings) { state = it } }
+        pump()
+        context.connect()
+        pump()
+        availableMb = 100
+        context.finish(pressure())
+        pump()
+        assertEquals(CaptionStatus.WAITING_MEMORY, state.progress.status)
+        advanceTimeBy(30_001); pump()
+        job.join()
+        assertEquals(CaptionStatus.LOW_MEMORY, state.progress.status)
+        assertEquals(100L, state.progress.availableMb)
+        assertEquals(312L, state.progress.requiredMb)
+        assertEquals(1, context.binds)
+        assertEquals(1, context.unbinds)
+    }
+
+    private fun pressure() = CaptionPipelineState(CaptionProgress(CaptionStatus.MEMORY_PRESSURE,
+        memoryOrigin = CaptionMemoryOrigin.TRIM, systemLowMemory = true, trimLevel = 15))
 
     @Test fun memoryRefusalRetainsItsNumbersAfterAPlayerRebinding() = runTest(dispatcher) {
         val context = Binding()

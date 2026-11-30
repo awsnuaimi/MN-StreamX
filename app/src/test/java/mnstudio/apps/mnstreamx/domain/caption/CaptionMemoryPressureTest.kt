@@ -5,21 +5,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptionMemoryPressureTest {
-    @Test fun backgroundTrimDoesNotEndAHealthyActiveSession() {
-        val healthy = CaptionResourceCheck(true, availableMb = 636, requiredMb = 288, systemThresholdMb = 160)
-        for (level in listOf(5, 10, 20, 40, 60, 80)) {
-            assertFalse("level=$level", CaptionMemoryPressure.stopOnTrim(level, healthy))
+    private fun reading(freeMb: Long, low: Boolean) = CaptionResourcePolicy.memory(
+        CaptionResourcePolicy.LOCAL_WARM, freeMb * CaptionResourcePolicy.MIB,
+        64 * CaptionResourcePolicy.MIB, low, reserveSystemHeadroom = true)
+
+    @Test fun criticalTrimAndLowMemoryCallbackCanArriveAfterMemoryHasRecovered() {
+        for (level in listOf(null, 5, 10, 15, 20, 40, 60, 80)) {
+            val report = CaptionMemoryPressure.callbackProgress(reading(615, false), level, null)
+            assertEquals("level=$level", CaptionStatus.LISTENING, report.status)
+            assertEquals(615L, report.availableMb)
+            assertEquals(64L, report.systemThresholdMb)
+            assertEquals(level, report.trimLevel)
         }
-        assertTrue(CaptionMemoryPressure.stopOnTrim(15, healthy))
     }
 
-    @Test fun genuineMemoryPressureStillEndsTheSession() {
-        val pressure = CaptionResourceCheck(false, CaptionStatus.MEMORY_PRESSURE,
-            availableMb = 130, requiredMb = 288, systemThresholdMb = 160)
-        val noHeadroom = pressure.copy(failure = CaptionStatus.LOW_MEMORY, availableMb = 200)
-        for (level in listOf(5, 10, 15, 20, 40, 60, 80)) {
-            assertTrue(CaptionMemoryPressure.stopOnTrim(level, pressure))
-            assertTrue(CaptionMemoryPressure.stopOnTrim(level, noHeadroom))
+    @Test fun systemPressureAndInsufficientHeadroomStillPauseCaptionWork() {
+        for (level in listOf(null, 10, 15, 80)) {
+            val pressure = CaptionMemoryPressure.callbackProgress(reading(615, true), level, null)
+            val nearFloor = CaptionMemoryPressure.callbackProgress(reading(100, false), level, null)
+            assertEquals(CaptionStatus.MEMORY_PRESSURE, pressure.status)
+            assertEquals(CaptionStatus.LOW_MEMORY, nearFloor.status)
+            assertTrue(CaptionMemoryPressure.canRecover(pressure))
+            assertTrue(CaptionMemoryPressure.canRecover(nearFloor))
         }
     }
 

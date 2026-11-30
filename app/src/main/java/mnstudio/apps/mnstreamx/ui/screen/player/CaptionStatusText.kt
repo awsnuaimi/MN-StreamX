@@ -39,7 +39,7 @@ internal fun captionStatusText(value: CaptionProgress): String {
     }
     val available = value.availableMb
     val required = value.requiredMb
-    val memoryStage = value.stage?.let { captionStageName(it) }.orEmpty()
+    val memoryStage = value.stage?.let { captionStageName(it) } ?: stringResource(R.string.caption_title)
     if (value.status == CaptionStatus.MEMORY_PRESSURE && available != null && value.systemThresholdMb != null) {
         return stringResource(R.string.caption_memory_pressure_details, available, value.systemThresholdMb, memoryStage)
     }
@@ -53,6 +53,7 @@ internal fun captionStatusText(value: CaptionProgress): String {
     }
     val text = stringResource(when (value.status) {
         CaptionStatus.WAITING_AUDIO -> R.string.polish_worker_waiting_audio
+        CaptionStatus.WAITING_MEMORY -> R.string.caption_waiting_memory
         CaptionStatus.POLISH_PAUSED -> R.string.polish_worker_paused
         CaptionStatus.POLISH_STOPPED -> R.string.polish_worker_stopped
         CaptionStatus.OFF -> R.string.caption_off

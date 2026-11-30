@@ -33,6 +33,7 @@ class PolishCaptionService : Service() {
         val frames = Channel<AudioWindow>(Channel.CONFLATED)
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
         var observer: Job? = null
+        var memoryStop: CaptionProgress? = null
         @Volatile override var positionUs: Long = Long.MIN_VALUE
         override fun limitWindow(millis: Int) = reply(PolishCaptionWire.LIMIT,
             Bundle().apply { putInt("millis", millis) })
@@ -72,7 +73,8 @@ class PolishCaptionService : Service() {
             scope.launch {
                 running.join()
                 if (active === session) {
-                    session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(pipeline.uiState.value))
+                    val result = session.memoryStop?.let { CaptionPipelineState(it) } ?: pipeline.uiState.value
+                    session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(result))
                     stopSession()
                 }
             }
@@ -84,7 +86,7 @@ class PolishCaptionService : Service() {
             PolishCaptionWire.STOP -> stopSession()
             PolishCaptionWire.AUDIO -> {
                 val pcm = message.data.getShortArray("pcm")
-                if (pcm != null && pcm.size <= PolishCaptionWire.MAX_SAMPLES) {
+                if (session.memoryStop == null && pcm != null && pcm.size <= PolishCaptionWire.MAX_SAMPLES) {
                     session.positionUs = message.data.getLong("position")
                     val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
                     session.frames.trySend(AudioWindow(samples, message.data.getLong("start")))
@@ -101,7 +103,7 @@ class PolishCaptionService : Service() {
         if (reason != null) previous.reply(PolishCaptionWire.DONE,
             PolishCaptionWire.state(CaptionPipelineState(reason)))
         previous.observer?.cancel()
-        previous.frames.close()
+        previous.frames.cancel()
         try { previous.client.binder.unlinkToDeath(previous.death, 0) }
         catch (_: NoSuchElementException) { /* Parent already died. */ }
         pipeline.stop()
@@ -109,20 +111,29 @@ class PolishCaptionService : Service() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        val session = active ?: return
-        // The pipeline checks allocations at each stage; this callback checks remaining native headroom.
-        val check = device.assess(CaptionResourcePolicy.LOCAL_WARM)
-        val progress = CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.TRIM, level,
-            CaptionStatus.MEMORY_PRESSURE).copy(stage = pipeline.uiState.value.progress.stage)
-        if (CaptionMemoryPressure.stopOnTrim(level, check)) stopSession(progress)
-        else session.reply(PolishCaptionWire.MEMORY, PolishCaptionWire.state(CaptionPipelineState(progress)))
+        checkMemoryCallback(level)
     }
+
     override fun onLowMemory() {
         super.onLowMemory()
-        if (active == null) return
+        checkMemoryCallback(null)
+    }
+
+    private fun checkMemoryCallback(trimLevel: Int?) {
+        val session = active ?: return
+        if (session.memoryStop != null) return
+        // A trim event can describe the previous state of the system or this process's priority.
         val check = device.assess(CaptionResourcePolicy.LOCAL_WARM)
-        stopSession(CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.LOW_MEMORY_CALLBACK,
-            status = CaptionStatus.MEMORY_PRESSURE).copy(stage = pipeline.uiState.value.progress.stage))
+        val progress = CaptionMemoryPressure.callbackProgress(check, trimLevel, pipeline.uiState.value.progress.stage)
+        if (progress.status == CaptionStatus.LISTENING) {
+            session.reply(PolishCaptionWire.MEMORY, PolishCaptionWire.state(CaptionPipelineState(progress)))
+            return
+        }
+        // Report DONE only after running.join() so the next attempt cannot race native cleanup.
+        session.memoryStop = progress
+        session.observer?.cancel()
+        session.frames.cancel()
+        pipeline.stop()
     }
     override fun onUnbind(intent: Intent): Boolean { stopSession(); return false }
     override fun onDestroy() { stopSession(); scope.cancel(); super.onDestroy() }
