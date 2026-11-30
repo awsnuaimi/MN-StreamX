@@ -1,21 +1,32 @@
 package mnstudio.apps.mnstreamx.domain.caption
 
 /** Adaptive live windows for native and translation deadlines; never replay stale audio. */
-class CaptionWindowRecovery(initialWindowMillis: Int = 5000) {
-    init { require(initialWindowMillis in 2500..5000) }
+class CaptionWindowRecovery(initialWindowMillis: Int = 5000,
+    private val minimumWindowMillis: Int = 2500,
+    private val keepListeningOnDeadline: Boolean = false) {
+    init {
+        require(minimumWindowMillis in 2000..2500)
+        require(initialWindowMillis in minimumWindowMillis..5000)
+    }
     var windowMillis = initialWindowMillis
         private set
     private var consecutiveFailures = 0
+    val retryDelayMillis: Long get() = if (keepListeningOnDeadline && consecutiveFailures >= 3)
+        minimumWindowMillis.toLong() else 0L
     fun retry(): Boolean {
-        consecutiveFailures++
-        if (consecutiveFailures >= 3) return false
-        windowMillis = if (windowMillis > 3500) 3500 else 2500
+        consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(3)
+        if (consecutiveFailures >= 3 && !keepListeningOnDeadline) return false
+        adaptThroughput()
         return true
     }
-    /** Throughput recovery cannot loop forever: only smaller windows are useful. */
+    /** Shrink only while the audio capture path supports a smaller window. */
     fun adaptThroughput(): Boolean {
-        if (windowMillis <= 2500) return false
-        windowMillis = if (windowMillis > 3500) 3500 else 2500
+        if (windowMillis <= minimumWindowMillis) return false
+        windowMillis = when {
+            windowMillis > 3500 -> 3500
+            windowMillis > 2500 -> 2500
+            else -> minimumWindowMillis
+        }
         return true
     }
     fun succeeded() { consecutiveFailures = 0 }

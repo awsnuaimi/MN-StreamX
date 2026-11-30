@@ -56,4 +56,33 @@ class CaptionThroughputTest {
         assertNull(policy.assess(window(0, 2000), 4000, Long.MIN_VALUE))
         assertNotNull(policy.assess(window(0, 2000), 4000, Long.MIN_VALUE))
     }
+
+    @Test fun polishDeadlinesReachTwoSecondsAndKeepListeningWithABoundedPause() {
+        val recovery = CaptionWindowRecovery(3500, minimumWindowMillis = 2000,
+            keepListeningOnDeadline = true)
+        assertTrue(recovery.retry())
+        assertEquals(2500, recovery.windowMillis)
+        assertEquals(0L, recovery.retryDelayMillis)
+        assertTrue(recovery.retry())
+        assertEquals(2000, recovery.windowMillis)
+        repeat(20) {
+            assertTrue(recovery.retry())
+            assertEquals(2000, recovery.windowMillis)
+            assertEquals(2000L, recovery.retryDelayMillis)
+        }
+        assertFalse(recovery.adaptThroughput())
+        recovery.succeeded()
+        assertEquals(0L, recovery.retryDelayMillis)
+        assertTrue(recovery.accepts(window(0, 2000)))
+        assertFalse(recovery.accepts(window(0, 2500)))
+    }
+
+    @Test fun defaultRecoveryStillTerminatesAfterThreeConsecutiveDeadlines() {
+        val recovery = CaptionWindowRecovery()
+        assertTrue(recovery.retry())
+        assertTrue(recovery.retry())
+        assertFalse(recovery.retry())
+        assertEquals(2500, recovery.windowMillis)
+        assertEquals(0L, recovery.retryDelayMillis)
+    }
 }

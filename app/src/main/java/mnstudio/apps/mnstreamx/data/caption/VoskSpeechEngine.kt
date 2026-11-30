@@ -42,7 +42,11 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
         require(language == modelLanguage && samples.size <= 96000)
-        val started = System.nanoTime(); val voice = load()
+        // Model restoration has its own cost after a low-RAM translation handoff.
+        // The pipeline measures that cost in total latency and checks cue age.
+        val voice = load()
+        currentCoroutineContext().ensureActive(); check(!cancelled.get())
+        val started = System.nanoTime()
         CaptionNativeCheckpoint.mark("VOSK_DECODE")
         voice.reset()
         val parts = mutableListOf<String>()
@@ -52,15 +56,16 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
             currentCoroutineContext().ensureActive(); check(!cancelled.get())
             val elapsed = (System.nanoTime() - started) / 1000000
             if (elapsed > 10000) throw CaptionDeadlineException(CaptionStage.SPEECH, elapsed, 10000)
-            val count = minOf(4000, samples.size - offset)
+            // Check cancellation and the cooperative deadline every 100 ms of audio.
+            val count = minOf(1600, samples.size - offset)
             val chunk = CaptionPcm16.shorts(samples, offset, count)
             if (voice.acceptWaveForm(chunk, chunk.size)) append(voice.result)
             offset += count
         }
         append(voice.finalResult)
         currentCoroutineContext().ensureActive(); check(!cancelled.get()); decoded = true
-        val elapsed = (System.nanoTime() - started) / 1000000
-        if (elapsed > 10000) throw CaptionDeadlineException(CaptionStage.SPEECH, elapsed, 10000)
+        // A final native call can cross the deadline after completing all work.
+        // Return its result so the pipeline can adapt throughput and assess age.
         return SpeechText(modelLanguage, parts.joinToString(" ").trim().take(2000), 0, samples.size * 1000L / 16000)
     }
     override fun cancel() { cancelled.set(true) }

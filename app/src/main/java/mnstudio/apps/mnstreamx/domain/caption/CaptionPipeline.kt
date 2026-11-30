@@ -99,7 +99,11 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                         engine = voice
                         try {
                             currentCoroutineContext().ensureActive()
-                            val recovery = CaptionWindowRecovery(CaptionWorkingSetPolicy.initialWindow(device.snapshot()))
+                            val initialWindow = CaptionWorkingSetPolicy.initialWindow(device.snapshot())
+                            val recovery = if (backend == TranslationBackend.OFFLINE_POLISH_VOSK)
+                                CaptionWindowRecovery(initialWindow, minimumWindowMillis = 2000,
+                                    keepListeningOnDeadline = true)
+                            else CaptionWindowRecovery(initialWindow)
                             val translationContinuity = CaptionTranslationContinuity()
                             input.limitWindow(recovery.windowMillis)
                             input.open().use { feed ->
@@ -135,6 +139,9 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                         if (generation == token) state.value = CaptionPipelineState(CaptionProgress(
                                             CaptionStatus.ADAPTING, stage = error.stage,
                                             elapsedMillis = error.elapsedMillis, budgetMillis = error.budgetMillis))
+                                        // After repeated Vosk deadlines, yield with the model
+                                        // released while the conflated input keeps fresh audio.
+                                        delay(recovery.retryDelayMillis)
                                         continue
                                     }
                                     currentCoroutineContext().ensureActive()
