@@ -1,4 +1,5 @@
 #include "BergamotBinaryRead.h"
+#include "BergamotQuantized.h"
 #include <array>
 #include <cassert>
 #include <iostream>
@@ -49,6 +50,30 @@ void emptyArrayDoesNotTouchTheCursor() {
     assert(position == nullptr);
 }
 
+template <typename Integer>
+void quantizedTensorAtEveryOffset() {
+    const std::array<Integer, 5> weights{{-20, 7, 0, 54, -1}};
+    const float scale = 3.25f;
+    for (std::size_t shift = 0; shift < 16; ++shift) {
+        for (std::size_t count = 1; count <= weights.size(); ++count) {
+            alignas(16) std::array<char, 48> storage{};
+            char* tensor = storage.data() + shift;
+            const auto weightBytes = count * sizeof(Integer);
+            std::memcpy(tensor, weights.data(), weightBytes);
+            std::memcpy(tensor + weightBytes, &scale, sizeof(scale));
+            assert(mnx::quantMultiplier<Integer>(tensor, count) == scale);
+            for (std::size_t i = 0; i < count; ++i)
+                assert(mnx::loadPacked<Integer>(tensor, i * sizeof(Integer)) == weights[i]);
+
+            auto expected = storage;
+            const float replacement = 17.5f;
+            std::memcpy(expected.data() + shift + weightBytes, &replacement, sizeof(replacement));
+            mnx::storeQuantMultiplier<Integer>(tensor, count, replacement);
+            assert(storage == expected);
+        }
+    }
+}
+
 void overflowingArrayIsRejectedBeforeAllocation() {
     const void* position = nullptr;
     bool rejected = false;
@@ -65,7 +90,9 @@ int main() {
     valueAtEveryOffset<float>(-1.25f);
     arraysAtEveryOffset();
     packedNamesDoNotRequireFormatChanges();
+    quantizedTensorAtEveryOffset<std::int8_t>();
+    quantizedTensorAtEveryOffset<std::int16_t>();
     emptyArrayDoesNotTouchTheCursor();
     overflowingArrayIsRejectedBeforeAllocation();
-    std::cout << "PASS: unaligned scalars, header arrays, padding, empty input and overflow\n";
+    std::cout << "PASS: unaligned scalars, int8/int16 scales, header arrays, padding, empty input and overflow\n";
 }
