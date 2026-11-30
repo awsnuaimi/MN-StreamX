@@ -16,6 +16,7 @@ class CaptionPipelineRecoveryTest {
         val limits = mutableListOf<Int>()
         val failures = ArrayDeque<Boolean>()
         var time = 0L; var speechCalls = 0; var textCalls = 0
+        var textCostMillis = 100L
         var speechClosed = 0; var textClosed = 0; var cancelled = 0; var feedClosed = false
         val input = object : CaptionAudioInput {
             override val positionUs = Long.MIN_VALUE
@@ -39,7 +40,7 @@ class CaptionPipelineRecoveryTest {
                         time += 8036
                         throw CaptionDeadlineException(CaptionStage.TRANSLATION, 8036, 8000)
                     }
-                    time += 100
+                    time += textCostMillis
                     return "translated:$text"
                 }
                 override fun cancel() { cancelled++ }
@@ -50,7 +51,8 @@ class CaptionPipelineRecoveryTest {
             scope.runCurrent()
         }
         suspend fun audio(millis: Int, startUs: Long = 0) {
-            frames.send(AudioWindow(FloatArray(millis * 16) { 0.2f }, startUs))
+            val capturedMillis = minOf(millis, limits.lastOrNull() ?: millis)
+            frames.send(AudioWindow(FloatArray(capturedMillis * 16) { 0.2f }, startUs))
             scope.runCurrent()
         }
         fun stop() { pipeline.stop(); scope.runCurrent() }
@@ -64,21 +66,27 @@ class CaptionPipelineRecoveryTest {
         session.audio(5000, 5000000)
         session.audio(5000, 10000000)
         assertEquals(1, session.textCalls)
+        assertEquals(1, session.speechCalls)
+        session.time += 2000
         session.audio(5000, 15000000)
         assertEquals("translated:Good morning", session.pipeline.uiState.value.cue?.text)
         assertEquals(CaptionStatus.LISTENING, session.pipeline.uiState.value.progress.status)
         session.stop()
         assertEquals(1, session.speechClosed); assertEquals(1, session.textClosed)
     }
-    @Test fun sustainedTranslatorOverloadOpensBoundedCircuitWithoutStoppingPlayer() = runTest {
+    @Test fun sustainedTranslatorOverloadWaitsBeforeDecodingMoreAudio() = runTest {
         val session = Session(this)
         repeat(3) { session.failures += true }
         session.start()
-        repeat(9) { session.audio(5000, it * 5000000L) }
+        repeat(3) { round ->
+            session.audio(5000, round * 15000000L)
+            session.audio(5000, round * 15000000L + 5000000)
+            session.time += (round + 1) * 2000
+        }
         assertEquals(3, session.textCalls)
         assertEquals(CaptionStatus.TRANSLATION_DELAYED, session.pipeline.uiState.value.progress.status)
         assertFalse(session.feedClosed)
-        assertEquals(9, session.speechCalls)
+        assertEquals(3, session.speechCalls)
         session.stop()
         assertTrue(session.feedClosed)
         assertEquals(1, session.speechClosed)
@@ -90,6 +98,7 @@ class CaptionPipelineRecoveryTest {
         assertNull(session.pipeline.uiState.value.cue)
         repeat(2) { session.audio(5000, (it + 1) * 5000000L) }
         assertEquals(1, session.textCalls)
+        session.time += 2000
         session.audio(5000, 15000000)
         assertEquals(2, session.textCalls)
         assertEquals("translated:Good morning", session.pipeline.uiState.value.cue?.text)
@@ -101,5 +110,16 @@ class CaptionPipelineRecoveryTest {
         assertEquals(1, session.textCalls); assertNull(session.pipeline.uiState.value.cue)
         assertEquals(CaptionStatus.OFF, session.pipeline.uiState.value.progress.status)
         assertTrue(session.feedClosed)
+    }
+    @Test fun aCompletedSlowTranslationAllowsTheNextFreshWindowImmediately() = runTest {
+        val session = Session(this)
+        session.textCostMillis = 5600
+        session.start()
+        session.audio(5000, 0)
+        session.audio(5000, 6000000)
+        assertEquals(2, session.speechCalls)
+        assertEquals(2, session.textCalls)
+        assertEquals(6000000L, session.pipeline.uiState.value.cue?.startUs)
+        session.stop()
     }
 }

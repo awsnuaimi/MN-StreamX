@@ -1,30 +1,21 @@
 package mnstudio.apps.mnstreamx.domain.caption
 
-/** On sustained translator overload, keep transcribed captions and retry only occasionally. */
-class CaptionTranslationContinuity {
+/** A bounded wall-clock pause before processing fresh audio after a translation deadline. */
+class CaptionTranslationContinuity(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private var failures = 0
-    private var remaining = 0
+    private var resumeAt: Long? = null
     val consecutiveDeadlines get() = failures
-    val deferredWindows get() = remaining
 
-    fun shouldTranslate(): Boolean {
-        if (remaining == 0) return true
-        remaining--
-        return false
-    }
+    fun shouldTranslate(): Boolean = resumeAt?.let { now() >= it } ?: true
 
     fun deadline() {
-        failures = (failures + 1).coerceAtMost(5)
-        remaining = 1 shl failures // 2, 4, 8, 16, 32 windows; bounded retries.
+        failures = (failures + 1).coerceAtMost(4)
+        resumeAt = now() + failures * 2000L
     }
 
-    fun success(elapsedMillis: Long = 0, windowMillis: Long = 5000) {
+    fun success() {
         failures = 0
-        val cadence = windowMillis.coerceAtLeast(1000)
-        // Successful inference may still be slower than audio arrival. Skip enough
-        // future windows to avoid building a delay backlog on a slow CPU.
-        remaining = if (elapsedMillis <= cadence) 0
-            else ((elapsedMillis + cadence - 1) / cadence - 1).coerceIn(1, 16).toInt()
+        resumeAt = null
     }
 
     fun untranslated(text: String, sourceLanguage: String): String {

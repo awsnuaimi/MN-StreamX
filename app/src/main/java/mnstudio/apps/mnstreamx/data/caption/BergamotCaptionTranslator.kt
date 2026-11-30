@@ -10,9 +10,11 @@ import java.io.File
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 /** All create/free operations belong to the serial caption worker. */
-internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
-    private val device: CaptionDevice, private val keepWarm: () -> Boolean) : CaptionTranslator {
-    private val native by lazy { NativeBergamot() }
+internal class BergamotCaptionTranslator(private val files: BergamotModelSource,
+    private val device: CaptionDevice, private val keepWarm: () -> Boolean,
+    nativeFactory: () -> BergamotRuntime = { NativeBergamot() },
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 }) : CaptionTranslator {
+    private val native by lazy(nativeFactory)
     private val lock = Any()
     private val cancelled = AtomicBoolean(false)
     private val folders = mutableMapOf<String, File>()
@@ -33,7 +35,7 @@ internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
     override suspend fun translate(text: String): String {
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
         var output = text.trim().take(2000)
-        val started = System.nanoTime()
+        var inferenceMillis = 0L
         try {
             for (step in route) {
                 currentCoroutineContext().ensureActive(); check(!cancelled.get())
@@ -49,10 +51,17 @@ internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
                     check(pointer != 0L)
                     synchronized(lock) { handle = pointer; activePack = pack.id; if (cancelled.get()) native.cancel(pointer) }
                 }
-                val elapsed = (System.nanoTime() - started) / 1000000
-                if (elapsed >= 8000) throw TimeoutException()
+                val remaining = 8000L - inferenceMillis
+                if (remaining <= 0) throw TimeoutException()
                 CaptionNativeCheckpoint.mark("BERGAMOT_TRANSLATE")
-                output = native.translate(handle, output, (8000 - elapsed).toInt()).trim().take(2000)
+                // Loading and freeing the serial models happen outside the inference budget.
+                // Both translation directions share the same bounded compute allowance.
+                val started = now()
+                try {
+                    output = native.translate(handle, output, remaining.toInt()).trim().take(2000)
+                } finally {
+                    inferenceMillis += (now() - started).coerceAtLeast(0)
+                }
                 currentCoroutineContext().ensureActive(); check(!cancelled.get())
                 if (!keepWarm() || step != route.last()) releaseWorkingMemory()
                 if (output.isBlank()) break
@@ -60,7 +69,7 @@ internal class BergamotCaptionTranslator(private val files: BergamotModelFiles,
             return output
         } catch (_: TimeoutException) {
             currentCoroutineContext().ensureActive()
-            throw CaptionDeadlineException(CaptionStage.TRANSLATION, (System.nanoTime() - started) / 1000000, 8000)
+            throw CaptionDeadlineException(CaptionStage.TRANSLATION, inferenceMillis, 8000)
         }
     }
     override fun releaseWorkingMemory() {

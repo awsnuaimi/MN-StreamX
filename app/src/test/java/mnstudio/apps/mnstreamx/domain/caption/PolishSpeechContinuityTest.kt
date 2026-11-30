@@ -132,7 +132,7 @@ class PolishSpeechContinuityTest {
         assertEquals(1, session.translations)
         assertEquals("صباح الخير", session.pipeline.uiState.value.cue?.text)
         assertEquals(CaptionStatus.ADAPTING, session.pipeline.uiState.value.progress.status)
-        assertEquals(3500, session.limit)
+        assertEquals(2000, session.limit)
         assertEquals(10164L, session.pipeline.uiState.value.timing?.speechMillis)
         session.stop()
     }

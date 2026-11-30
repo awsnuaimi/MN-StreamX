@@ -6,10 +6,10 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
 /** Verified compressed bytes, bounded streamed decompression, decoded SHA and atomic publication. */
-internal class BergamotModelFiles(private val files: VerifiedModelFiles) {
+internal class BergamotModelFiles(private val files: VerifiedModelFiles) : BergamotModelSource {
     private val mutex = Mutex()
     private val native by lazy { NativeBergamot() }
-    suspend fun prepare(pack: BergamotPack, progress: (Int) -> Unit): File = mutex.withLock {
+    override suspend fun prepare(pack: BergamotPack, progress: (Int) -> Unit): File = mutex.withLock {
         val folder = files.prepare(pack.bundle) { progress(it * 70 / 100) }
         withContext(Dispatchers.IO) {
             folder.listFiles()?.filter { it.name.endsWith(".unpack") }?.forEach { it.delete() }

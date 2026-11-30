@@ -99,12 +99,12 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                         engine = voice
                         try {
                             currentCoroutineContext().ensureActive()
-                            val initialWindow = CaptionWorkingSetPolicy.initialWindow(device.snapshot())
+                            val initialWindow = CaptionWorkingSetPolicy.initialWindow(device.snapshot(), backend)
                             val recovery = if (backend == TranslationBackend.OFFLINE_POLISH_VOSK)
                                 CaptionWindowRecovery(initialWindow, minimumWindowMillis = 2000,
                                     keepListeningOnDeadline = true)
                             else CaptionWindowRecovery(initialWindow)
-                            val translationContinuity = CaptionTranslationContinuity()
+                            val translationContinuity = CaptionTranslationContinuity(now)
                             input.limitWindow(recovery.windowMillis)
                             input.open().use { feed ->
                                 var throughput = CaptionThroughput()
@@ -117,6 +117,10 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                         CaptionPresentation.tooOld(window, input.positionUs, CaptionPresentation.MAX_WINDOW_LAG_MS)) {
                                         if (window.samples.size >= 16000) CaptionDiagnosticJournal.record(
                                             "CAPTION_SKIP", 0, "reason=stale_or_oversize")
+                                        continue
+                                    }
+                                    if (source != textTarget && !translationContinuity.shouldTranslate()) {
+                                        CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translation_cooldown")
                                         continue
                                     }
                                     // A parked speech engine needs a fresh compute state. Do not let a
@@ -190,10 +194,6 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     val translated = when {
                                         result.text.isBlank() -> ""
                                         detected == textTarget -> result.text
-                                        !translationContinuity.shouldTranslate() -> {
-                                            delayed = true
-                                            ""
-                                        }
                                         else -> try {
                                             if (preparedSource != detected) {
                                                 text.prepareRoute(detected, textTarget) { status(CaptionStatus.DOWNLOADING, it) }
@@ -208,6 +208,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                             // Keep the requested language strict: intermediate English
                                             // must never become the subtitle after a missed deadline.
                                             translationContinuity.deadline()
+                                            if (recovery.adaptThroughput()) input.limitWindow(recovery.windowMillis)
                                             text.releaseWorkingMemory()
                                             delayed = true
                                             ""
@@ -219,9 +220,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                         (finished - translationStarted).coerceAtLeast(0),
                                         "required=$needsText,delayed=$delayed")
                                     if (needsText && !delayed && result.text.isNotBlank()) {
-                                        translationContinuity.success(
-                                            (finished - translationStarted).coerceAtLeast(0),
-                                            window.durationMillis)
+                                        translationContinuity.success()
                                     }
                                     val timing = CaptionTiming(window.durationMillis, (speechEnded - started).coerceAtLeast(0),
                                         (finished - translationStarted).coerceAtLeast(0),

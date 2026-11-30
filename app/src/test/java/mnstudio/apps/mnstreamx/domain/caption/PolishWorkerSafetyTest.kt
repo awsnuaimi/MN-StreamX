@@ -72,7 +72,7 @@ class PolishWorkerSafetyTest {
                     else CaptionResourcePolicy.POLISH_VOSK_COLD
                 override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
                     speechResident = true
-                    return SpeechText("pl", "dzień dobry", 0, 3500)
+                    return SpeechText("pl", "dzień dobry", 0, 2000)
                 }
                 override fun releaseWorkingMemory() { speechResident = false }
                 override fun cancel() = Unit
@@ -99,7 +99,7 @@ class PolishWorkerSafetyTest {
             translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
         runCurrent()
         repeat(2) {
-            windows.send(AudioWindow(FloatArray(56000), it * 3500000L))
+            windows.send(AudioWindow(FloatArray(32000), it * 2000000L))
             runCurrent()
             assertEquals("مرحبا", pipeline.uiState.value.cue?.text)
         }

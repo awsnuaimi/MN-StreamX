@@ -4,7 +4,6 @@ import android.os.Debug
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import mnstudio.apps.mnstreamx.domain.caption.*
-import mnstudio.apps.mnstreamx.domain.model.CaptionStage
 import mnstudio.apps.mnstreamx.domain.model.SpeechText
 import mnstudio.apps.mnstreamx.domain.repository.SpeechEngine
 import org.json.JSONObject
@@ -17,6 +16,7 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     private var model: Model? = null
     private var recognizer: Recognizer? = null
     private var decoded = false
+    private val decoder = VoskWindowDecoder()
     init { load() }
     private fun load(): Recognizer {
         recognizer?.let { return it }
@@ -46,27 +46,18 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
         // The pipeline measures that cost in total latency and checks cue age.
         val voice = load()
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
-        val started = System.nanoTime()
         CaptionNativeCheckpoint.mark("VOSK_DECODE")
-        voice.reset()
-        val parts = mutableListOf<String>()
-        fun append(json: String) { JSONObject(json).optString("text").takeIf { it.isNotBlank() }?.let(parts::add) }
-        var offset = 0
-        while (offset < samples.size) {
-            currentCoroutineContext().ensureActive(); check(!cancelled.get())
-            val elapsed = (System.nanoTime() - started) / 1000000
-            if (elapsed > 10000) throw CaptionDeadlineException(CaptionStage.SPEECH, elapsed, 10000)
-            // Check cancellation and the cooperative deadline every 100 ms of audio.
-            val count = minOf(1600, samples.size - offset)
-            val chunk = CaptionPcm16.shorts(samples, offset, count)
-            if (voice.acceptWaveForm(chunk, chunk.size)) append(voice.result)
-            offset += count
-        }
-        append(voice.finalResult)
+        val result = decoder.decode(samples, modelLanguage, object : VoskWindowRecognizer {
+            private fun text(json: String) = JSONObject(json).optString("text")
+            override fun reset() { check(!cancelled.get()); voice.reset() }
+            override fun accept(samples: ShortArray): String? {
+                check(!cancelled.get())
+                return if (voice.acceptWaveForm(samples, samples.size)) text(voice.result) else null
+            }
+            override fun finish(): String { check(!cancelled.get()); return text(voice.finalResult) }
+        })
         currentCoroutineContext().ensureActive(); check(!cancelled.get()); decoded = true
-        // A final native call can cross the deadline after completing all work.
-        // Return its result so the pipeline can adapt throughput and assess age.
-        return SpeechText(modelLanguage, parts.joinToString(" ").trim().take(2000), 0, samples.size * 1000L / 16000)
+        return result
     }
     override fun cancel() { cancelled.set(true) }
     override fun releaseWorkingMemory() {

@@ -72,7 +72,7 @@ class CaptionLanguageDetectionTest {
         val session = Session(this)
         session.start(backend = TranslationBackend.OFFLINE_POLISH_VOSK)
         runCurrent()
-        session.windows.send(AudioWindow(FloatArray(80000), 0))
+        session.windows.send(AudioWindow(FloatArray(32000), 0))
         runCurrent()
         assertEquals(listOf(TranslationBackend.OFFLINE_POLISH_VOSK), session.requestedBackends)
         assertEquals(listOf("vosk-pl"), session.opened)
