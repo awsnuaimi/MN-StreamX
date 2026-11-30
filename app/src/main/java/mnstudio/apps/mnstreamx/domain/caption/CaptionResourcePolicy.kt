@@ -65,7 +65,10 @@ object CaptionResourcePolicy {
         // Available RAM already excludes resident playback and loaded model weights.
         val headroom = if (target in localStages) 32 * MIB else PLAYBACK_HEADROOM
         val floor = if (reserveSystemHeadroom) systemThresholdBytes.coerceAtLeast(0) else 0
-        val required = floor.coerceAtMost(Long.MAX_VALUE - headroom - allocation) + headroom + allocation
+        // Both limits protect free RAM remaining after this allocation. Satisfying
+        // the larger limit satisfies both without charging the same reserve twice.
+        val reserve = maxOf(headroom, floor)
+        val required = reserve.coerceAtMost(Long.MAX_VALUE - allocation) + allocation
         val available = availableBytes.coerceAtLeast(0)
         val stage = when (target) {
             SPEECH, SPEECH_WARM, "en", TINY_COLD, TINY_STATE, MOONSHINE_COLD, MOONSHINE_STATE, BASE_COLD, BASE_STATE,

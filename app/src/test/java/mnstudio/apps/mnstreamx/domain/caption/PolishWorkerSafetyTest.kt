@@ -32,9 +32,9 @@ class PolishWorkerSafetyTest {
         val mib = CaptionResourcePolicy.MIB
         fun check(available: Long) = CaptionResourcePolicy.memory(CaptionResourcePolicy.POLISH_VOSK_COLD,
             available * mib, 180 * mib, systemLowMemory = false, reserveSystemHeadroom = true)
-        assertFalse(check(428).allowed)
-        assertEquals(428L, check(428).requiredMb)
-        assertTrue(check(429).allowed)
+        assertFalse(check(396).allowed)
+        assertEquals(396L, check(396).requiredMb)
+        assertTrue(check(397).allowed)
     }
 
     @Test fun cueTimingAndMemoryDetailsSurviveTransport() {
@@ -58,7 +58,7 @@ class PolishWorkerSafetyTest {
         val device = object : CaptionDevice {
             override fun canRun(target: String) = assess(target).allowed
             override fun assess(target: String) = CaptionResourcePolicy.memory(target,
-                313 * CaptionResourcePolicy.MIB, 64 * CaptionResourcePolicy.MIB,
+                304 * CaptionResourcePolicy.MIB, 64 * CaptionResourcePolicy.MIB,
                 systemLowMemory = false, reserveSystemHeadroom = true)
         }
         val models = object : CaptionModels {

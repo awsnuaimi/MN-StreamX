@@ -81,6 +81,17 @@ class AppImageLoaderTest {
         assertEquals(3L, metrics.started); assertEquals(0L, metrics.inFlight)
         assertEquals(1L, metrics.network); assertEquals(1L, metrics.memory); assertEquals(1L, metrics.disk)
     }
+
+    @Test fun captionsCanReleaseArtworkWithoutRecyclingTheVisibleBitmapOrDeletingDiskCache() = runBlocking {
+        server.enqueue(response())
+        val displayed = load("/caption-artwork.png")
+        assertTrue(loader.memoryCache!!.size > 0)
+        AppImageLoader.releaseMemory()
+        assertEquals(0, loader.memoryCache!!.size)
+        assertEquals(green, (displayed.drawable as BitmapDrawable).bitmap.getPixel(0, 0))
+        assertEquals(DataSource.DISK, load("/caption-artwork.png").dataSource)
+        assertEquals(1, server.requestCount)
+    }
     @Test fun nullDataAndInvalidImagesAreFailuresWithoutRetainingRequestDetails() = runBlocking {
         assertTrue(loader.execute(ImageRequest.Builder(app).data(null).build()) is ErrorResult)
         server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody("synthetic invalid image"))

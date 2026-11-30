@@ -230,13 +230,71 @@ class PolishCaptionClientTest {
         job.join()
         assertEquals(CaptionStatus.LOW_MEMORY, state.progress.status)
         assertEquals(100L, state.progress.availableMb)
-        assertEquals(312L, state.progress.requiredMb)
+        assertEquals(280L, state.progress.requiredMb)
         assertEquals(1, context.binds)
         assertEquals(1, context.unbinds)
     }
 
     private fun pressure() = CaptionPipelineState(CaptionProgress(CaptionStatus.MEMORY_PRESSURE,
         memoryOrigin = CaptionMemoryOrigin.TRIM, systemLowMemory = true, trimLevel = 15))
+
+    @Test fun artworkIsReleasedBeforeTheFirstMemoryAssessmentOnTheTelevision() = runTest(dispatcher) {
+        val context = Binding()
+        var artworkReleased = false
+        val device = object : CaptionDevice {
+            override fun canRun(target: String) = assess(target).allowed
+            override fun assess(target: String): CaptionResourceCheck {
+                assertTrue(artworkReleased)
+                return CaptionResourcePolicy.memory(target, 304 * CaptionResourcePolicy.MIB,
+                    64 * CaptionResourcePolicy.MIB, false, reserveSystemHeadroom = true)
+            }
+        }
+        val client = PolishCaptionClient(context, device) { artworkReleased = true }
+        var state = CaptionPipelineState()
+        client.arm()
+        val job = launch { client.run(Input(), settings) { state = it } }
+        pump()
+        assertEquals(1, context.binds)
+        context.connect()
+        pump()
+        assertEquals(CaptionStatus.LISTENING, state.progress.status)
+        job.cancelAndJoin()
+    }
+
+    @Test fun initialMemoryRefusalWaitsForStableRecoveryBeforeOpeningAudio() = runTest(dispatcher) {
+        val context = Binding()
+        val input = Input()
+        var allowed = false
+        val client = PolishCaptionClient(context, CaptionDevice { allowed })
+        var state = CaptionPipelineState()
+        client.arm()
+        val job = launch { client.run(input, settings) { state = it } }
+        pump()
+        assertEquals(CaptionStatus.WAITING_MEMORY, state.progress.status)
+        assertEquals(0, context.binds)
+        advanceTimeBy(3000); pump()
+        allowed = true
+        advanceTimeBy(3000); pump()
+        assertEquals(0, context.binds)
+        advanceTimeBy(3000); pump()
+        assertEquals(1, context.binds)
+        context.connect()
+        pump()
+        assertEquals(CaptionStatus.LISTENING, state.progress.status)
+        job.cancelAndJoin()
+    }
+
+    @Test fun cancellationDuringAdmissionDoesNotOpenAServiceLater() = runTest(dispatcher) {
+        val context = Binding()
+        val client = PolishCaptionClient(context, CaptionDevice { false })
+        client.arm()
+        val job = launch { client.run(Input(), settings) {} }
+        pump()
+        job.cancelAndJoin()
+        advanceTimeBy(30_001); pump()
+        assertEquals(0, context.binds)
+        assertEquals(0, context.unbinds)
+    }
 
     @Test fun memoryRefusalRetainsItsNumbersAfterAPlayerRebinding() = runTest(dispatcher) {
         val context = Binding()

@@ -22,7 +22,7 @@ class CaptionMemoryPressureTest {
     @Test fun systemPressureAndInsufficientHeadroomStillPauseCaptionWork() {
         for (level in listOf(null, 10, 15, 80)) {
             val pressure = CaptionMemoryPressure.callbackProgress(reading(615, true), level, null)
-            val nearFloor = CaptionMemoryPressure.callbackProgress(reading(100, false), level, null)
+            val nearFloor = CaptionMemoryPressure.callbackProgress(reading(70, false), level, null)
             assertEquals(CaptionStatus.MEMORY_PRESSURE, pressure.status)
             assertEquals(CaptionStatus.LOW_MEMORY, nearFloor.status)
             assertTrue(CaptionMemoryPressure.canRecover(pressure))

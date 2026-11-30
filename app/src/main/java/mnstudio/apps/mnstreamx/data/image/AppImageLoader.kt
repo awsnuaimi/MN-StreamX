@@ -10,9 +10,17 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import java.lang.ref.WeakReference
 
 /** Coil owns this loader through the Application factory, across all Compose destinations. */
 internal object AppImageLoader {
+    @Volatile private var existing = WeakReference<ImageLoader>(null)
+
+    /** Drop cached artwork before local captions need RAM, without creating a loader. */
+    fun releaseMemory() {
+        existing.get()?.memoryCache?.clear()
+    }
+
     fun create(context: Context, recorder: ImageLoadRecorder = ImageDiagnostics.recorder): ImageLoader {
         val app = context.applicationContext
         val manager = app.getSystemService(ActivityManager::class.java)
@@ -29,7 +37,7 @@ internal object AppImageLoader {
             .bitmapFactoryMaxParallelism(budget.maxDecodes)
             .respectCacheHeaders(true)
             .crossfade(false)
-            .build()
+            .build().also { existing = WeakReference(it) }
     }
 
     /** A separate dispatcher prevents artwork queues from competing with catalog/player calls. */

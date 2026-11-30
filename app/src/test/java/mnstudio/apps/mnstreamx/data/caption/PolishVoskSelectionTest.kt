@@ -36,15 +36,16 @@ class PolishVoskSelectionTest {
         assertFalse(CaptionResourcePolicy.memory(stage, 600 * unit, 0, true).allowed)
     }
 
-    @Test fun reportedTelevisionMemoryPreservesBothReserves() {
+    @Test fun reported304MiBPreservesTheLargerSharedReserve() {
         val stage = CaptionResourcePolicy.POLISH_VOSK_COLD
         val unit = CaptionResourcePolicy.MIB
         fun check(free: Long, pressure: Boolean = false) = CaptionResourcePolicy.memory(
             stage, free * unit, 64 * unit, pressure, reserveSystemHeadroom = true)
-        assertEquals(312L, check(313).requiredMb)
-        assertEquals(64L, check(313).systemThresholdMb)
-        assertTrue(check(313).allowed)
-        assertFalse(check(312).allowed)
-        assertFalse(check(313, pressure = true).allowed)
+        assertEquals(280L, check(304).requiredMb)
+        assertEquals(64L, check(304).systemThresholdMb)
+        assertTrue(check(304).allowed)
+        assertFalse(check(280).allowed)
+        assertTrue(check(281).allowed)
+        assertFalse(check(304, pressure = true).allowed)
     }
 }

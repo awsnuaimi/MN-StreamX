@@ -7,6 +7,28 @@ import org.junit.Test
 
 class CaptionResourcePolicyTest {
     private val mb = CaptionResourcePolicy.MIB
+    @Test fun reservedFloorCoversSystemAndPlaybackAtBothInferenceStages() {
+        fun check(stage: String, availableMb: Long, thresholdMb: Long = 64) = CaptionResourcePolicy.memory(
+            stage, availableMb * mb, thresholdMb * mb, false, reserveSystemHeadroom = true)
+        val speech = check(CaptionResourcePolicy.POLISH_VOSK_COLD, 304)
+        assertTrue(speech.allowed)
+        assertEquals(280L, speech.requiredMb)
+        val resident = check(CaptionResourcePolicy.VOSK_STATE, 88)
+        assertTrue(resident.allowed)
+        assertEquals(80L, resident.requiredMb)
+        assertTrue(check(CaptionResourcePolicy.NATIVE_TEXT_COLD, 240).allowed)
+        // A small/absent system threshold must still leave the application's reserve.
+        assertEquals(248L, check(CaptionResourcePolicy.POLISH_VOSK_COLD, 304, 0).requiredMb)
+        assertEquals(248L, check(CaptionResourcePolicy.POLISH_VOSK_COLD, 304, 16).requiredMb)
+    }
+
+    @Test fun reservedFloorSaturatesWithoutOverflowAndNeverApprovesTheLimit() {
+        val result = CaptionResourcePolicy.memory(CaptionResourcePolicy.POLISH_VOSK_COLD,
+            Long.MAX_VALUE, Long.MAX_VALUE, false, reserveSystemHeadroom = true)
+        assertFalse(result.allowed)
+        assertTrue(result.requiredMb!! > 0)
+    }
+
     @Test fun screenshotDeviceCanEnterEachStageWhenAndroidHasEnoughHeadroom() {
         for (stage in listOf(CaptionResourcePolicy.SPEECH, CaptionResourcePolicy.ENCODER, CaptionResourcePolicy.DECODER)) {
             assertTrue(stage, CaptionResourcePolicy.memory(stage, 387 * mb, 128 * mb, false).allowed)

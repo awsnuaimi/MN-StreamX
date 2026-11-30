@@ -14,13 +14,15 @@ import kotlinx.coroutines.channels.Channel
 import mnstudio.apps.mnstreamx.data.caption.CaptionDeviceInfo
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCheckpoint
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCrashFiles
+import mnstudio.apps.mnstreamx.data.image.AppImageLoader
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.*
 import mnstudio.apps.mnstreamx.domain.repository.CaptionDevice
 
 internal class PolishCaptionClient(
     private val context: Context,
-    private val memory: CaptionDevice = CaptionDeviceInfo(context, reserveSystemHeadroom = true)
+    private val memory: CaptionDevice = CaptionDeviceInfo(context, reserveSystemHeadroom = true),
+    private val releaseArtwork: () -> Unit = AppImageLoader::releaseMemory
 ) : PolishCaptionRunner {
     private val activation = PolishCaptionActivation()
     private val sequence = AtomicInteger()
@@ -62,9 +64,20 @@ internal class PolishCaptionClient(
 
     private suspend fun runWithMemoryRecovery(input: CaptionAudioInput, target: String,
         publish: (CaptionPipelineState) -> Unit, crashToken: String): CaptionPipelineState {
+        if (!CaptionWorkingSetPolicy.retain(memory.snapshot())) {
+            withContext(Dispatchers.Main.immediate) { releaseArtwork() }
+        }
         val admission = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
-        if (!admission.allowed) return CaptionPipelineState(
-            CaptionMemoryPressure.progress(admission, CaptionMemoryOrigin.ADMISSION))
+        if (!admission.allowed) {
+            if (admission.failure !in setOf(CaptionStatus.LOW_MEMORY, CaptionStatus.MEMORY_PRESSURE)) {
+                return CaptionPipelineState(CaptionMemoryPressure.progress(admission, CaptionMemoryOrigin.ADMISSION))
+            }
+            val progress = CaptionMemoryPressure.progress(admission, CaptionMemoryOrigin.ADMISSION)
+            CaptionMemoryPressure.record(progress, "wait")
+            publish(CaptionPipelineState(progress.copy(status = CaptionStatus.WAITING_MEMORY)))
+            waitForMemory(progress)?.let { return CaptionPipelineState(it) }
+            publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
+        }
 
         suspend fun start() = Link(input, target, sequence.incrementAndGet(), publish, crashToken).execute()
         var result = start()
