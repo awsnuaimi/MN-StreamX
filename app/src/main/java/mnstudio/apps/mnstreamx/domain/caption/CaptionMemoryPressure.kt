@@ -2,15 +2,21 @@ package mnstudio.apps.mnstreamx.domain.caption
 
 import mnstudio.apps.mnstreamx.domain.model.CaptionMemoryOrigin
 import mnstudio.apps.mnstreamx.domain.model.CaptionProgress
+import mnstudio.apps.mnstreamx.domain.model.CaptionStage
 import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
 
 internal object CaptionMemoryPressure {
-    /** Running-critical levels end before UI_HIDDEN. Background levels use a fresh RAM check. */
-    fun stopOnTrim(level: Int, check: CaptionResourceCheck): Boolean =
-        level in 15 until 20 || !check.allowed
+    fun callbackProgress(check: CaptionResourceCheck, level: Int?, stage: CaptionStage?) =
+        progress(check, if (level == null) CaptionMemoryOrigin.LOW_MEMORY_CALLBACK else CaptionMemoryOrigin.TRIM,
+            level).copy(status = if (check.allowed) CaptionStatus.LISTENING else check.failure, stage = stage)
 
-    fun progress(check: CaptionResourceCheck, origin: CaptionMemoryOrigin, level: Int? = null,
-        status: CaptionStatus = check.failure) = CaptionProgress(status, availableMb = check.availableMb,
+    fun canRecover(progress: CaptionProgress): Boolean =
+        progress.status in setOf(CaptionStatus.MEMORY_PRESSURE, CaptionStatus.LOW_MEMORY) &&
+            progress.memoryOrigin in setOf(CaptionMemoryOrigin.TRIM, CaptionMemoryOrigin.LOW_MEMORY_CALLBACK,
+                CaptionMemoryOrigin.WORKING_SET)
+
+    fun progress(check: CaptionResourceCheck, origin: CaptionMemoryOrigin, level: Int? = null) =
+        CaptionProgress(check.failure, availableMb = check.availableMb,
         requiredMb = check.requiredMb, stage = check.stage, systemThresholdMb = check.systemThresholdMb,
         memoryOrigin = origin, trimLevel = level, systemLowMemory = check.systemLowMemory)
 
