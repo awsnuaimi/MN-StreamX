@@ -44,8 +44,10 @@ object CaptionResourcePolicy {
             TINY_COLD -> 128L
             TINY_STATE -> 64L
             VOSK_COLD -> 176L
-            // Provisional cold budget based on Vosk's estimate for small models.
-            POLISH_VOSK_COLD -> 300L
+            // Specific to the pinned Polish small model. A local 64-bit load and
+            // bounded-window decode peaked at about 212 MiB above process startup.
+            // This remains an admission estimate, with headroom added below.
+            POLISH_VOSK_COLD -> 216L
             BASE_STATE -> 96L
             MOONSHINE_STATE -> 32L
             VOSK_STATE -> 16L

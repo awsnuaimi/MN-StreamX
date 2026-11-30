@@ -29,10 +29,22 @@ class PolishVoskSelectionTest {
     @Test fun polishColdAdmissionRespectsHeadroomAndAndroidPressure() {
         val stage = CaptionResourcePolicy.POLISH_VOSK_COLD
         val unit = CaptionResourcePolicy.MIB
-        val low = CaptionResourcePolicy.memory(stage, 332 * unit, 0, false)
+        val low = CaptionResourcePolicy.memory(stage, 248 * unit, 0, false)
         assertFalse(low.allowed)
         assertEquals(CaptionStage.SPEECH, low.stage)
-        assertTrue(CaptionResourcePolicy.memory(stage, 333 * unit, 0, false).allowed)
+        assertTrue(CaptionResourcePolicy.memory(stage, 249 * unit, 0, false).allowed)
         assertFalse(CaptionResourcePolicy.memory(stage, 600 * unit, 0, true).allowed)
+    }
+
+    @Test fun reportedTelevisionMemoryPreservesBothReserves() {
+        val stage = CaptionResourcePolicy.POLISH_VOSK_COLD
+        val unit = CaptionResourcePolicy.MIB
+        fun check(free: Long, pressure: Boolean = false) = CaptionResourcePolicy.memory(
+            stage, free * unit, 64 * unit, pressure, reserveSystemHeadroom = true)
+        assertEquals(312L, check(313).requiredMb)
+        assertEquals(64L, check(313).systemThresholdMb)
+        assertTrue(check(313).allowed)
+        assertFalse(check(312).allowed)
+        assertFalse(check(313, pressure = true).allowed)
     }
 }

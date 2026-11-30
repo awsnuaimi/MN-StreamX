@@ -1,5 +1,6 @@
 package mnstudio.apps.mnstreamx.data.caption
 
+import android.os.Debug
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import mnstudio.apps.mnstreamx.domain.caption.*
@@ -20,9 +21,17 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     private fun load(): Recognizer {
         recognizer?.let { return it }
         if (model == null) CaptionNativeCheckpoint.mark("VOSK_MODEL")
-        val candidate = model ?: Model(folder.absolutePath).also { model = it }
+        val candidate = model ?: Model(folder.absolutePath).also {
+            model = it
+            recordMemory("MODEL")
+        }
         CaptionNativeCheckpoint.mark("VOSK_RECOGNIZER")
-        try { return Recognizer(candidate, 16000f).also { recognizer = it; it.setWords(true) } }
+        try {
+            return Recognizer(candidate, 16000f).also {
+                recognizer = it
+                recordMemory("RECOGNIZER")
+            }
+        }
         catch (error: Throwable) { releaseWorkingMemory(); throw error }
     }
     override val memoryStage get() = when {
@@ -61,9 +70,21 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
         try { previous?.close() } finally {
             val previousModel = model; model = null
             try { previousModel?.close() } finally {
-                // The Polish recognizer does not need the Whisper JNI library.
-                if (modelLanguage == "hi") NativeWhisper().trimMemory()
+                // Close releases the objects. Purge also returns allocator-held
+                // pages before the pipeline assesses the next inference stage.
+                if (previous != null || previousModel != null) {
+                    NativeWhisper().trimMemory()
+                    recordMemory("RELEASED")
+                }
             }
+        }
+    }
+    private fun recordMemory(stage: String) {
+        try {
+            CaptionDiagnosticJournal.record("VOSK_MEMORY", 0,
+                "stage=$stage,heap_mb=${Debug.getNativeHeapAllocatedSize() / CaptionResourcePolicy.MIB},pss_mb=${Debug.getPss() / 1024}")
+        } catch (_: RuntimeException) {
+            // Optional diagnostics must not interrupt native resource ownership.
         }
     }
     override fun close() { cancel(); releaseWorkingMemory() }
