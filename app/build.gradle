@@ -6,6 +6,7 @@ plugins {
     id 'androidx.room'
 }
 apply from: rootProject.file('gradle/moonshine-runtime.gradle')
+apply from: rootProject.file('gradle/robolectric-runtime.gradle')
 
 def positiveNumber = { String raw, String label ->
     if (raw == null || !(raw ==~ /[1-9][0-9]*/) || raw.length() > 10) {

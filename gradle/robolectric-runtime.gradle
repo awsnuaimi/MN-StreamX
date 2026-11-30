@@ -1,0 +1,56 @@
+import org.gradle.api.tasks.ClasspathNormalizer
+import org.gradle.api.tasks.Sync
+
+// Robolectric 4.14.1 uses these i7 runtimes for API 29, 30, 34 and 35.
+// Each version needs its own configuration to prevent version conflict resolution
+// from replacing older Android runtimes with the highest requested version.
+def runtimeVersions = [
+    29: '10-robolectric-5803371-i7',
+    30: '11-robolectric-6757853-i7',
+    34: '14-robolectric-10818077-i7',
+    35: '15-robolectric-12650502-i7'
+]
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'robolectricSdkCentral'
+                url = uri('https://repo.maven.apache.org/maven2')
+            }
+        }
+        filter { includeModule('org.robolectric', 'android-all-instrumented') }
+    }
+}
+
+def runtimeFiles = runtimeVersions.collect { api, version ->
+    def sdkFiles = configurations.create("robolectricSdk${api}") {
+        canBeResolved = true
+        canBeConsumed = false
+        transitive = false
+    }
+    dependencies.add(sdkFiles.name, "org.robolectric:android-all-instrumented:${version}")
+    sdkFiles
+}
+
+def runtimeDirectory = layout.buildDirectory.dir('robolectric/android-sdks')
+def prepareRuntime = tasks.register('prepareRobolectricRuntime', Sync) {
+    from(runtimeFiles)
+    into(runtimeDirectory)
+    doLast {
+        runtimeVersions.each { api, version ->
+            def sdkJar = new File(destinationDir, "android-all-instrumented-${version}.jar")
+            if (!sdkJar.isFile()) {
+                throw new GradleException("Missing Robolectric Android API ${api} runtime: ${sdkJar.name}")
+            }
+        }
+    }
+}
+
+android.testOptions.unitTests.all { testTask ->
+    testTask.dependsOn(prepareRuntime)
+    testTask.inputs.files(runtimeFiles).withPropertyName('robolectricSdkJars')
+        .withNormalizer(ClasspathNormalizer)
+    testTask.systemProperty('robolectric.offline', 'true')
+    testTask.systemProperty('robolectric.dependency.dir', runtimeDirectory.get().asFile.absolutePath)
+}
