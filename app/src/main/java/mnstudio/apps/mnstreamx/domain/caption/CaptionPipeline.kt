@@ -119,12 +119,19 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                             val audioFeed = if (polish) input.openBuffered() else input.open()
                             audioFeed.use { feed ->
                                 var throughput = CaptionThroughput()
+                                // On serial Polish translation routes, a queued batch pays the
+                                // cold model handoff once rather than once per short window.
+                                val batcher = if (polish && source != textTarget &&
+                                    !CaptionWorkingSetPolicy.retain(device.snapshot())) PolishAudioBatcher(feed.windows) else null
                                 status(CaptionStatus.LISTENING)
                                 while (true) {
                                     // Polish keeps queued speech during recovery instead of consuming it
                                     // only to discard it. The bounded FIFO still limits backlog.
                                     if (polish) delay(translationContinuity.remainingDelayMillis())
-                                    val window = withTimeoutOrNull(12000) { feed.windows.receiveCatching() }?.getOrNull()
+                                    val window = withTimeoutOrNull(12000) {
+                                        if (batcher != null) batcher.next { input.positionUs }
+                                        else feed.windows.receiveCatching().getOrNull()
+                                    }
                                     if (window == null) { status(CaptionStatus.UNAVAILABLE); break }
                                     currentCoroutineContext().ensureActive()
                                     if (window.samples.isEmpty()) {
@@ -247,6 +254,12 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     }
                                     currentCoroutineContext().ensureActive()
                                     val finished = now()
+                                    if (batcher != null && needsText && cached == null) {
+                                        batcher.observeCost(finished - started)
+                                        CaptionDiagnosticJournal.record("CAPTION_LATENCY",
+                                            (finished - started).coerceAtLeast(0),
+                                            "audio_ms=${window.durationMillis},speech_ms=${(speechEnded - started).coerceAtLeast(0)},text_ms=${(finished - translationStarted).coerceAtLeast(0)}")
+                                    }
                                     CaptionDiagnosticJournal.record("CAPTION_TRANSLATE",
                                         (finished - translationStarted).coerceAtLeast(0),
                                         "required=$needsText,delayed=$delayed")
@@ -286,7 +299,8 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                         continue
                                     }
                                     if (CaptionPresentation.tooOld(window, input.positionUs, CaptionPresentation.MAX_WINDOW_LAG_MS)) {
-                                        CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_after_decode")
+                                        CaptionDiagnosticJournal.record("CAPTION_SKIP", (finished - started).coerceAtLeast(0),
+                                            "reason=stale_after_decode")
                                         continue
                                     }
                                     recovery.succeeded()

@@ -19,6 +19,42 @@ internal object PolishCaptionWire {
     const val MAX_SAMPLES = 80_000
     private val memoryFormat = Regex("stage=(MODEL|RECOGNIZER|RELEASED),heap_mb=[0-9]+,pss_mb=[0-9]+")
     private var lastMemory = emptyList<String>()
+    private var lastPerformance = emptyList<String>()
+    private val performancePatterns = mapOf(
+        "CAPTION_BATCH" to Regex("windows=[0-9]{1,2},dropped=[0-9]{1,2},audio_ms=[0-9]{1,6}"),
+        "CAPTION_LATENCY" to Regex("audio_ms=[0-9]{1,6},speech_ms=[0-9]{1,6},text_ms=[0-9]{1,6}"),
+        "CAPTION_SKIP" to Regex("reason=(stale_or_oversize|translation_cooldown|speech_empty|unsupported_language|lag|translated_empty|stale_after_decode)"),
+        "VOSK_WINDOW" to Regex("audio_ms=[0-9]{1,6},accepted_ms=[0-9]{1,6},partial=(true|false)")
+    )
+
+    private fun performanceLine(line: String): Triple<String, Long, String>? {
+        if (line.length > 120) return null
+        val parts = line.split(" | ", limit = 3)
+        if (parts.size != 3 || !parts[1].endsWith(" ms")) return null
+        val elapsed = parts[1].removeSuffix(" ms").toLongOrNull() ?: return null
+        if (elapsed !in 0L..600_000L || performancePatterns[parts[0]]?.matches(parts[2]) != true) return null
+        return Triple(parts[0], elapsed, parts[2])
+    }
+
+    fun performance() = Bundle().apply {
+        val lines = CaptionDiagnosticJournal.snapshot().filter { performanceLine(it) != null }.takeLast(8)
+        putStringArrayList("captionPerformance", ArrayList(lines))
+    }
+
+    @Synchronized fun readPerformance(data: Bundle) {
+        val lines = data.getStringArrayList("captionPerformance")?.takeLast(8).orEmpty()
+            .filter { performanceLine(it) != null }
+        if (lines.isEmpty() || lines == lastPerformance) return
+        val overlap = (minOf(lastPerformance.size, lines.size) downTo 0).first {
+            lastPerformance.takeLast(it) == lines.take(it)
+        }
+        lines.drop(overlap).forEach { line ->
+            performanceLine(line)?.let { (stage, elapsed, detail) ->
+                CaptionDiagnosticJournal.record(stage, elapsed, detail)
+            }
+        }
+        lastPerformance = lines
+    }
 
     fun send(to: Messenger, type: Int, id: Int, from: Messenger? = null, data: Bundle = Bundle()) {
         val message = Message.obtain(null, type, id, 0)
@@ -29,6 +65,7 @@ internal object PolishCaptionWire {
 
     fun state(value: CaptionPipelineState) = Bundle().apply {
         putSerializable("state", value)
+        putAll(performance())
         val measurements = CaptionDiagnosticJournal.snapshot()
             .filter { it.startsWith("VOSK_MEMORY |") }.takeLast(3)
             .map { it.substringAfter(" ms | ", "") }
@@ -39,6 +76,7 @@ internal object PolishCaptionWire {
     @Synchronized fun read(data: Bundle): CaptionPipelineState? {
         data.classLoader = CaptionPipelineState::class.java.classLoader
         val value = data.getSerializable("state") as? CaptionPipelineState ?: return null
+        readPerformance(data)
         val measurements = data.getStringArrayList("voskMemory")?.takeLast(3).orEmpty()
             .filter { it.length <= 64 && memoryFormat.matches(it) }
         if (measurements.isNotEmpty() && measurements != lastMemory) {

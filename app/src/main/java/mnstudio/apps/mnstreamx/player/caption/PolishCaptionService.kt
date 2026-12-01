@@ -33,12 +33,22 @@ class PolishCaptionService : Service() {
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
         var observer: Job? = null
         var memoryStop: CaptionProgress? = null
+        private var lastPerformanceAt = Long.MIN_VALUE
         @Volatile override var positionUs: Long = Long.MIN_VALUE
         override fun limitWindow(millis: Int) = reply(PolishCaptionWire.LIMIT,
             Bundle().apply { putInt("millis", millis) })
         override fun open(): CaptionFeed {
             reply(PolishCaptionWire.READY)
             return CaptionFeed(frames) { frames.close() }
+        }
+        fun acknowledge() {
+            val now = SystemClock.elapsedRealtime()
+            // Piggyback on existing ACKs: even when every cue expires, the host
+            // receives bounded diagnostics without additional Binder messages.
+            if (lastPerformanceAt == Long.MIN_VALUE || now - lastPerformanceAt >= 4000L) {
+                lastPerformanceAt = now
+                reply(PolishCaptionWire.ACK, PolishCaptionWire.performance())
+            } else reply(PolishCaptionWire.ACK)
         }
         fun reply(what: Int, data: Bundle = Bundle()) {
             try { PolishCaptionWire.send(client, what, id, data = data) }
@@ -90,7 +100,7 @@ class PolishCaptionService : Service() {
                     val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
                     session.frames.trySend(AudioWindow(samples, message.data.getLong("start")))
                 }
-                session.reply(PolishCaptionWire.ACK)
+                session.acknowledge()
             }
         }
         return true

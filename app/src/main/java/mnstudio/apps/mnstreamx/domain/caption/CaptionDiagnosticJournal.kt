@@ -1,5 +1,7 @@
 package mnstudio.apps.mnstreamx.domain.caption
 
+import java.util.ArrayDeque
+
 /** Bounded, content-free measurements for offline caption troubleshooting. */
 object CaptionDiagnosticJournal {
     private const val LIMIT = 48
