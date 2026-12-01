@@ -5,14 +5,14 @@ class CaptionWindowRecovery(initialWindowMillis: Int = 5000,
     private val minimumWindowMillis: Int = 2500,
     private val keepListeningOnDeadline: Boolean = false) {
     init {
-        require(minimumWindowMillis in 2000..2500)
+        require(minimumWindowMillis in MIN_CAPTURE_MILLIS..2500)
         require(initialWindowMillis in minimumWindowMillis..5000)
     }
     var windowMillis = initialWindowMillis
         private set
     private var consecutiveFailures = 0
     val retryDelayMillis: Long get() = if (keepListeningOnDeadline && consecutiveFailures >= 3)
-        minimumWindowMillis.toLong() else 0L
+        maxOf(2000L, minimumWindowMillis.toLong()) else 0L
     fun retry(): Boolean {
         consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(3)
         if (consecutiveFailures >= 3 && !keepListeningOnDeadline) return false
@@ -31,4 +31,8 @@ class CaptionWindowRecovery(initialWindowMillis: Int = 5000,
     }
     fun succeeded() { consecutiveFailures = 0 }
     fun accepts(window: AudioWindow) = window.durationMillis <= windowMillis
+
+    companion object {
+        const val MIN_CAPTURE_MILLIS = 1500
+    }
 }

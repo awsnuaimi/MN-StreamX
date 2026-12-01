@@ -36,6 +36,14 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
         fun status(value: CaptionStatus, percent: Int? = null) {
             if (generation == token) state.value = CaptionPipelineState(CaptionProgress(value, percent))
         }
+        fun clearRecoveryOnSilence() {
+            val current = state.value
+            if (generation == token &&
+                current.progress.status in setOf(CaptionStatus.ADAPTING, CaptionStatus.TRANSLATION_DELAYED)) {
+                state.value = CaptionPipelineState(CaptionProgress(CaptionStatus.LISTENING),
+                    current.cue, current.processingMillis, current.timing)
+            }
+        }
         fun ramAllowed(stage: String, release: (() -> Unit)? = null): Boolean {
             var check = device.assess(stage)
             if (!check.allowed && release != null) { release(); check = device.assess(stage) }
@@ -101,7 +109,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                             currentCoroutineContext().ensureActive()
                             val initialWindow = CaptionWorkingSetPolicy.initialWindow(device.snapshot(), backend)
                             val recovery = if (backend == TranslationBackend.OFFLINE_POLISH_VOSK)
-                                CaptionWindowRecovery(initialWindow, minimumWindowMillis = 2000,
+                                CaptionWindowRecovery(initialWindow, minimumWindowMillis = CaptionWindowRecovery.MIN_CAPTURE_MILLIS,
                                     keepListeningOnDeadline = true)
                             else CaptionWindowRecovery(initialWindow)
                             val translationContinuity = CaptionTranslationContinuity(now)
@@ -113,6 +121,10 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     val window = withTimeoutOrNull(12000) { feed.windows.receiveCatching() }?.getOrNull()
                                     if (window == null) { status(CaptionStatus.UNAVAILABLE); break }
                                     currentCoroutineContext().ensureActive()
+                                    if (window.samples.isEmpty()) {
+                                        clearRecoveryOnSilence()
+                                        continue
+                                    }
                                     if (window.samples.size < 16000 || !recovery.accepts(window) ||
                                         CaptionPresentation.tooOld(window, input.positionUs, CaptionPresentation.MAX_WINDOW_LAG_MS)) {
                                         if (window.samples.size >= 16000) CaptionDiagnosticJournal.record(
@@ -150,8 +162,15 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     }
                                     currentCoroutineContext().ensureActive()
                                     val speechEnded = now()
+                                    if (backend == TranslationBackend.OFFLINE_POLISH_VOSK &&
+                                        speechEnded - started > window.durationMillis * 2 && recovery.adaptThroughput()) {
+                                        input.limitWindow(recovery.windowMillis)
+                                        CaptionDiagnosticJournal.record("CAPTION_WINDOW", speechEnded - started,
+                                            "reason=speech_cost,millis=${recovery.windowMillis}")
+                                    }
                                     if (!result.languageOnly && !CaptionTextQuality.usable(result.text)) {
                                         CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
+                                        clearRecoveryOnSilence()
                                         continue
                                     }
                                     val detected = CaptionLanguage.fromTag(result.language)?.tag
@@ -264,7 +283,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     CaptionDiagnosticJournal.record("CAPTION_CUE", timing.totalMillis,
                                         "chars=${translated.length},lang=$detected")
                                     state.value = CaptionPipelineState(
-                                        CaptionProgress(if (stopped != null) CaptionStatus.ADAPTING else CaptionStatus.LISTENING),
+                                        CaptionProgress(CaptionStatus.LISTENING),
                                         CaptionCue(translated.trim().take(2000), begin, maxOf(begin, end), now()),
                                         timing.totalMillis, timing)
                                 }

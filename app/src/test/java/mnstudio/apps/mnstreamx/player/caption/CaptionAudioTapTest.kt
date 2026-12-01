@@ -8,6 +8,20 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class CaptionAudioTapTest {
+    @Test fun shorterAdaptiveWindowsReachTheRendererWithoutChangingPlaybackPcm() = runTest {
+        val tap = CaptionAudioTap()
+        val feed = tap.open()
+        tap.limitWindow(1500)
+        val pcm = ByteBuffer.allocate(16000 * 3 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(16000 * 3) { pcm.putShort(16000) }
+        pcm.flip()
+        tap.accept(pcm, 0, PcmFormat(16000, 1, 2))
+        val latest = feed.windows.receive()
+        assertEquals(1500L, latest.durationMillis)
+        assertEquals(1500000L, latest.startUs)
+        assertEquals(0, pcm.position())
+        feed.close()
+    }
     @Test fun aWorkerLimitChangesFutureRendererWindowsAndKeepsTheLatestOnly() = runTest {
         val tap = CaptionAudioTap(); val feed = tap.open()
         tap.limitWindow(2500)

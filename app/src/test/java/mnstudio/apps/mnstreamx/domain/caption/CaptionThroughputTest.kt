@@ -85,4 +85,19 @@ class CaptionThroughputTest {
         assertEquals(2500, recovery.windowMillis)
         assertEquals(0L, recovery.retryDelayMillis)
     }
+
+    @Test fun shorterPolishWindowsStayStableAcrossSuccessfulAndSlowResults() {
+        val recovery = CaptionWindowRecovery(2000, minimumWindowMillis = CaptionWindowRecovery.MIN_CAPTURE_MILLIS,
+            keepListeningOnDeadline = true)
+        assertTrue(recovery.adaptThroughput())
+        repeat(5) {
+            recovery.succeeded()
+            assertEquals(1500, recovery.windowMillis)
+            assertFalse(recovery.adaptThroughput())
+        }
+        repeat(3) { assertTrue(recovery.retry()) }
+        assertEquals(2000L, recovery.retryDelayMillis)
+        assertTrue(recovery.accepts(window(0, 1500)))
+        assertFalse(recovery.accepts(window(0, 2000)))
+    }
 }

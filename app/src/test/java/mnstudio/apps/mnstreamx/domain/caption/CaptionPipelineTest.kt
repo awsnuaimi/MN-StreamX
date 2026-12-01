@@ -101,9 +101,9 @@ class CaptionPipelineTest {
         val e = Engines().apply { cost = 7000 }; val p = with(e) { pipeline() }; val input = Input()
         p.start(input, enabled); runCurrent()
         for (i in 0..2) { input.speech(i * 5000000L); runCurrent() }
-        assertEquals(CaptionStatus.ADAPTING, p.uiState.value.progress.status)
+        assertEquals(CaptionStatus.LISTENING, p.uiState.value.progress.status)
         for (i in 3..5) { input.speech(i * 5000000L, 3500); runCurrent() }
-        assertEquals(CaptionStatus.ADAPTING, p.uiState.value.progress.status)
+        assertEquals(CaptionStatus.LISTENING, p.uiState.value.progress.status)
         for (i in 6..8) { input.speech(i * 5000000L, 2500); runCurrent() }
         assertTrue(p.uiState.value.progress.status in setOf(CaptionStatus.ADAPTING, CaptionStatus.LISTENING))
         assertEquals("translated:Good morning", p.uiState.value.cue?.text)

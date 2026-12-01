@@ -28,7 +28,9 @@ class CaptionAudioTap : CaptionAudioInput {
     }
     private val changes = MutableStateFlow(0L)
     val epoch = changes.asStateFlow()
-    override fun limitWindow(millis: Int) { windowMillis = millis.coerceIn(2000, 5000) }
+    override fun limitWindow(millis: Int) {
+        windowMillis = millis.coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000)
+    }
     override fun open(): CaptionFeed {
         val receiver = Receiver()
         active?.queue?.close()

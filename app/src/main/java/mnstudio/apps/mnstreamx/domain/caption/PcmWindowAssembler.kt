@@ -18,7 +18,9 @@ class PcmWindowAssembler(private val format: PcmFormat, private val offer: (Audi
     private val step = format.rate / 16000.0
     private var limitSamples = samples.size
 
-    fun limitWindow(millis: Int) { limitSamples = millis.coerceIn(2000, 5000) * 16 }
+    fun limitWindow(millis: Int) {
+        limitSamples = millis.coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000) * 16
+    }
 
     fun reset() {
         count = 0; frame = 0; next = 0.0; previous = 0f

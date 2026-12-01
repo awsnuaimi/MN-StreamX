@@ -196,7 +196,8 @@ internal class PolishCaptionClient(
                 try {
                     when (message.what) {
                         PolishCaptionWire.READY -> ready.complete(Unit)
-                        PolishCaptionWire.LIMIT -> input.limitWindow(message.data.getInt("millis").coerceIn(2000, 5000))
+                        PolishCaptionWire.LIMIT -> input.limitWindow(
+                            message.data.getInt("millis").coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000))
                         PolishCaptionWire.ACK -> acks.trySend(Unit)
                         PolishCaptionWire.MEMORY -> PolishCaptionWire.read(message.data)?.let {
                             CaptionMemoryPressure.record(it.progress, "continue")

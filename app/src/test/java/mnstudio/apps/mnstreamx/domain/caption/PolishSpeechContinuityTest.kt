@@ -23,6 +23,7 @@ class PolishSpeechContinuityTest {
         var feedClosed = false
         var failUntil = 0
         var completeAfterMillis = 100L
+        val processedWindows = mutableListOf<Int>()
         private val input = object : CaptionAudioInput {
             override val positionUs = Long.MIN_VALUE
             override fun limitWindow(millis: Int) { limit = millis }
@@ -35,6 +36,7 @@ class PolishSpeechContinuityTest {
             SpeechEngineFactory { object : SpeechEngine {
                 override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
                     calls++
+                    processedWindows += samples.size / 16
                     if (calls <= failUntil) {
                         time += 10164
                         throw CaptionDeadlineException(CaptionStage.SPEECH, 10164, 10000)
@@ -74,7 +76,7 @@ class PolishSpeechContinuityTest {
         session.start()
         repeat(3) { session.audio(it * 5000000L) }
         assertEquals(CaptionStatus.ADAPTING, session.pipeline.uiState.value.progress.status)
-        assertEquals(2000, session.limit)
+        assertEquals(1500, session.limit)
         assertFalse(session.feedClosed)
         session.audio(15000000)
         assertEquals(3, session.calls)
@@ -131,9 +133,36 @@ class PolishSpeechContinuityTest {
         session.audio(0)
         assertEquals(1, session.translations)
         assertEquals("صباح الخير", session.pipeline.uiState.value.cue?.text)
-        assertEquals(CaptionStatus.ADAPTING, session.pipeline.uiState.value.progress.status)
-        assertEquals(2000, session.limit)
+        assertEquals(CaptionStatus.LISTENING, session.pipeline.uiState.value.progress.status)
+        assertEquals(1500, session.limit)
         assertEquals(10164L, session.pipeline.uiState.value.timing?.speechMillis)
+        val cue = session.pipeline.uiState.value.cue
+        assertEquals("", CaptionPresentation.visible(cue, Long.MIN_VALUE, session.time + 7000))
+        assertEquals(CaptionStatus.LISTENING, session.pipeline.uiState.value.progress.status)
+        session.stop()
+    }
+
+    @Test fun expensiveSuccessfulSpeechKeepsTheShorterWindowWithoutCyclingRecoveryMessages() = runTest {
+        val session = Session(this)
+        session.completeAfterMillis = 5000
+        session.start()
+        repeat(5) {
+            session.audio(it * 10000000L)
+            assertEquals(1500, session.limit)
+            assertEquals(CaptionStatus.LISTENING, session.pipeline.uiState.value.progress.status)
+            assertEquals("صباح الخير", session.pipeline.uiState.value.cue?.text)
+        }
+        assertEquals(listOf(2000, 1500, 1500, 1500, 1500), session.processedWindows)
+        assertEquals(5, session.translations)
+        session.stop()
+    }
+
+    @Test fun fastSpeechKeepsTheInitialWindowForMoreContext() = runTest {
+        val session = Session(this)
+        session.start()
+        repeat(3) { session.audio(it * 3000000L) }
+        assertEquals(listOf(2000, 2000, 2000), session.processedWindows)
+        assertEquals(2000, session.limit)
         session.stop()
     }
 }

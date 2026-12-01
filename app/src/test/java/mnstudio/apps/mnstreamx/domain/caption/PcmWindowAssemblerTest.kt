@@ -21,7 +21,7 @@ class PcmWindowAssemblerTest {
         assertTrue(windows.flatMap { it.samples.asList() }.all { kotlin.math.abs(it - 0.5f) < 0.001f })
     }
     @Test fun requestedWindowSizesStayWithinTheFixedSampleBuffer() {
-        for ((requested, expected) in listOf(0 to 2000L, Int.MAX_VALUE to 5000L)) {
+        for ((requested, expected) in listOf(0 to 1500L, Int.MAX_VALUE to 5000L)) {
             val windows = mutableListOf<AudioWindow>()
             val assembler = PcmWindowAssembler(PcmFormat(16000, 1, 2), windows::add)
             assembler.limitWindow(requested)

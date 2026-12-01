@@ -35,7 +35,9 @@ class PolishCaptionClientTest {
     private class Input : CaptionAudioInput {
         val frames = Channel<AudioWindow>(Channel.CONFLATED)
         var closed = false
+        var windowMillis = 5000
         override val positionUs = 100_000L
+        override fun limitWindow(millis: Int) { windowMillis = millis }
         override fun open() = CaptionFeed(frames) { closed = true }
     }
 
@@ -86,6 +88,29 @@ class PolishCaptionClientTest {
                 data = PolishCaptionWire.state(CaptionPipelineState(progress)))
         fun finish(state: CaptionPipelineState) =
             PolishCaptionWire.send(client, PolishCaptionWire.DONE, id, data = PolishCaptionWire.state(state))
+        fun limitWindow(millis: Int) = PolishCaptionWire.send(client, PolishCaptionWire.LIMIT, id,
+            data = Bundle().apply { putInt("millis", millis) })
+    }
+
+    @Test fun aShorterWorkerWindowPassesThroughTheServiceProtocolWithinSafeBounds() = runTest(dispatcher) {
+        val context = Binding()
+        val input = Input()
+        val client = PolishCaptionClient(context, CaptionDevice { true })
+        client.arm()
+        val job = launch { client.run(input, settings) {} }
+        pump()
+        context.connect()
+        pump()
+        context.limitWindow(1500)
+        pump()
+        assertEquals(1500, input.windowMillis)
+        context.limitWindow(0)
+        pump()
+        assertEquals(1500, input.windowMillis)
+        context.limitWindow(Int.MAX_VALUE)
+        pump()
+        assertEquals(5000, input.windowMillis)
+        job.cancelAndJoin()
     }
 
     private fun TestScope.pump() {

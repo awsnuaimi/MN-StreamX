@@ -122,4 +122,22 @@ class CaptionPipelineRecoveryTest {
         assertEquals(6000000L, session.pipeline.uiState.value.cue?.startUs)
         session.stop()
     }
+
+    @Test fun silenceClearsTheRecoveryMessageWhileTheNextSpeechStillObservesThePause() = runTest {
+        val session = Session(this)
+        session.failures += true
+        session.start()
+        session.audio(5000, 0)
+        assertEquals(CaptionStatus.TRANSLATION_DELAYED, session.pipeline.uiState.value.progress.status)
+        session.frames.send(AudioWindow(FloatArray(0), 5000000))
+        runCurrent()
+        assertEquals(CaptionStatus.LISTENING, session.pipeline.uiState.value.progress.status)
+        session.audio(5000, 10000000)
+        assertEquals(1, session.speechCalls)
+        session.time += 2000
+        session.audio(5000, 15000000)
+        assertEquals(2, session.speechCalls)
+        assertEquals("translated:Good morning", session.pipeline.uiState.value.cue?.text)
+        session.stop()
+    }
 }
