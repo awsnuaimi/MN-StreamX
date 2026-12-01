@@ -1,4 +1,3 @@
-Python 3.11. Install torch CPU 2.6.0 first (see workflow).
 transformers==4.48.3
 optimum==1.24.0
 huggingface-hub==0.28.1
