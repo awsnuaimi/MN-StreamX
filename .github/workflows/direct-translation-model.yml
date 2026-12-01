@@ -9,7 +9,7 @@ permissions:
 jobs:
   build-model:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
@@ -29,6 +29,15 @@ jobs:
           python -m pip check
       - name: Export, quantize and benchmark direct Polish to Arabic
         run: python tools/direct_translation/prepare_pl_ar.py --output "$RUNNER_TEMP/mnx-pl-ar"
+      - name: Phase 2 isolated memory and merged decoder comparison
+        id: phase2
+        run: |
+          python tools/direct_translation/phase2_pl_ar.py --output "$RUNNER_TEMP/mnx-pl-ar"
+          if [ -d "$RUNNER_TEMP/mnx-pl-ar/merged-candidate" ]; then
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "approved=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -43,6 +52,16 @@ jobs:
         with:
           name: MN-StreamX-Direct-PL-AR-Model
           path: ${{ runner.temp }}/mnx-pl-ar/candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload accepted merged host candidate (not Android validated)
+        if: steps.phase2.outputs.approved == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MN-StreamX-Direct-PL-AR-Merged-Host-Model
+          path: ${{ runner.temp }}/mnx-pl-ar/merged-candidate/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

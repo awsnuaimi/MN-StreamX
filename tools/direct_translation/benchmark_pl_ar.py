@@ -4,7 +4,6 @@ import gc
 import json
 from pathlib import Path
 import platform
-import resource
 import statistics
 import time
 import unicodedata
@@ -22,9 +21,43 @@ SAMPLES = (
 )
 
 
-def rss_mib():
-    # GitHub Linux reports ru_maxrss in KiB.
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+MERGED_GRAPH = "decoder_model_merged.onnx"
+EXTRA_SAMPLES = (
+    ("Nie otwieraj drzwi, dopóki nie wrócę.", "لا تفتح الباب حتى أعود."),
+    ("Czy możesz powtórzyć ostatnie zdanie?", "هل يمكنك تكرار الجملة الأخيرة؟"),
+    ("Spotkamy się jutro o godzinie ósmej.", "سنلتقي غداً في الساعة الثامنة."),
+    ("Nie kupiłem biletu, ponieważ pociąg był opóźniony.", "لم أشتر تذكرة لأن القطار تأخر."),
+    ("To nie jest prawda. Musimy sprawdzić informacje.", "هذا غير صحيح. يجب أن نتحقق من المعلومات."),
+    ("Jeśli masz czas, porozmawiajmy o tym po pracy.", "إذا كان لديك وقت فلنتحدث عن ذلك بعد العمل."),
+)
+
+
+def parse_proc_status(text):
+    values = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        if key in {"VmRSS", "VmHWM"}:
+            amount, unit = value.split()
+            if unit != "kB" or int(amount) <= 0:
+                raise ValueError(f"Invalid memory reading: {line}")
+            values[key] = int(amount) / 1024
+    if set(values) != {"VmRSS", "VmHWM"}:
+        raise ValueError("Missing Linux RSS/HWM counters")
+    return values
+
+
+def memory_snapshot():
+    # Unlike getrusage after fork/exec, these counters describe the current mm.
+    raw = parse_proc_status(Path("/proc/self/status").read_text(encoding="utf-8"))
+    return {"rss_mib": round(raw["VmRSS"], 2),
+            "hwm_mib": round(max(raw.values()), 2)}
+
+
+def dummy_cache_shape(cfg):
+    heads, width = cfg["decoder_attention_heads"], cfg["d_model"]
+    if heads <= 0 or width <= 0 or width % heads:
+        raise ValueError("Invalid Marian attention dimensions")
+    return (1, heads, 1, width // heads)
 
 
 def has_arabic(text):
@@ -42,7 +75,7 @@ def banned_tokens(history, pad, start):
     return banned
 
 
-def benchmark(folder):
+def benchmark(folder, merged=False, rounds=1, extended=False):
     import numpy as np
     import onnxruntime as ort
     import sentencepiece as spm
@@ -53,7 +86,15 @@ def benchmark(folder):
     source = spm.SentencePieceProcessor(model_file=str(folder / "source.spm"))
     target = spm.SentencePieceProcessor(model_file=str(folder / "target.spm"))
     start, eos, pad = (cfg[k] for k in ("decoder_start_token_id", "eos_token_id", "pad_token_id"))
-    baseline = rss_mib()
+    baseline = memory_snapshot()
+    phase_peaks = {}
+    peak = baseline["hwm_mib"]
+
+    def mark(phase):
+        nonlocal peak
+        snap = memory_snapshot()
+        peak = max(peak, snap["hwm_mib"])
+        phase_peaks[phase] = max(phase_peaks.get(phase, 0), snap["rss_mib"])
     results = []
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2
@@ -74,18 +115,25 @@ def benchmark(folder):
         return dict(zip((item.name for item in session.get_outputs()),
                         session.run(None, {k: v for k, v in feed.items() if k in wanted})))
 
-    for text, reference in SAMPLES:
+    if not 1 <= rounds <= 5:
+        raise ValueError("Rounds must be between 1 and 5")
+    cases = SAMPLES + EXTRA_SAMPLES if extended else SAMPLES
+    for index, (text, reference) in enumerate(cases * rounds):
         began = time.perf_counter()
         ids = [vocab[PREFIX]] + [vocab.get(p, vocab["<unk>"]) for p in source.encode(text, out_type=str)] + [eos]
         if len(ids) > 192:
             raise ValueError("Input too long")
         mask = np.ones((1, len(ids)), dtype=np.int64)
         encoder = load(GRAPHS[0])
+        mark("encoder_loaded")
         hidden = outputs(encoder, {"input_ids": np.array([ids], dtype=np.int64), "attention_mask": mask})["last_hidden_state"]
+        mark("encoder_inferred")
         del encoder
         gc.collect()
+        mark("encoder_released")
         encoded_at = time.perf_counter()
-        session = load(GRAPHS[1])
+        session = load(MERGED_GRAPH if merged else GRAPHS[1])
+        mark("decoder_loaded")
         first_cache = {}
         previous = {}
         history = []
@@ -93,20 +141,29 @@ def benchmark(folder):
         first_token_ms = None
         max_tokens = min(48, max(16, 2 * len(ids) + 12))
         for step in range(max_tokens):
-            if step == 1:
+            if step == 1 and not merged:
                 del session
                 gc.collect()
                 session = load(GRAPHS[2])
+                mark("decoder_with_past_loaded")
             feed = {"input_ids": np.array([[history[-1] if history else start]], dtype=np.int64),
                     "encoder_attention_mask": mask, "encoder_hidden_states": hidden}
+            if merged:
+                feed["use_cache_branch"] = np.array([step > 0], dtype=np.bool_)
             for inp in session.get_inputs():
                 if inp.name.startswith("past_key_values."):
+                    if merged and step == 0:
+                        if inp.type != "tensor(float)":
+                            raise ValueError(f"Unsupported cache type: {inp.type}")
+                        feed[inp.name] = np.zeros(dummy_cache_shape(cfg), dtype=np.float32)
+                        continue
                     owner = first_cache if ".encoder." in inp.name else previous
                     present = inp.name.replace("past_key_values.", "present.", 1)
                     if present not in owner:
                         raise ValueError(f"Missing decoder cache: {present}")
                     feed[inp.name] = owner[present]
             result = outputs(session, feed)
+            mark("decoder_inferred")
             if step == 0:
                 first_cache = {k: v for k, v in result.items() if k.startswith("present.") and ".encoder." in k}
             previous = {k: v for k, v in result.items() if k.startswith("present.") and ".decoder." in k}
@@ -123,16 +180,22 @@ def benchmark(folder):
             history.append(selected)
         del session, hidden, first_cache, previous, result, feed, scores
         gc.collect()
+        mark("decoder_released")
         translation = target.decode([reverse[i] for i in history if i != pad]).strip()
         if not has_arabic(translation):
             raise ValueError(f"No Arabic output for {text!r}: {translation!r}")
-        results.append({"polish": text, "reference_arabic": reference, "output": translation,
+        results.append({"round": index // len(cases) + 1, "polish": text, "reference_arabic": reference, "output": translation,
                         "input_tokens": len(ids), "output_tokens": len(history), "eos": ended,
                         "encoder_ms": round((encoded_at - began) * 1000), "first_token_ms": first_token_ms,
-                        "total_ms": round((time.perf_counter() - began) * 1000), "peak_rss_mib": round(rss_mib(), 2)})
+                        "total_ms": round((time.perf_counter() - began) * 1000), "peak_rss_mib": peak})
     return {"platform": platform.platform(), "machine": platform.machine(), "ort": ort.__version__,
-            "threads": 2, "baseline_peak_rss_mib": round(baseline, 2), "peak_rss_mib": round(rss_mib(), 2),
-            "peak_minus_baseline_mib": round(max(0, rss_mib() - baseline), 2),
+            "threads": 2, "decoder_layout": "merged" if merged else "split",
+            "memory_method": "linux-proc-status-v1", "baseline_rss_mib": baseline["rss_mib"],
+            "baseline_peak_rss_mib": baseline["hwm_mib"], "peak_rss_mib": peak,
+            "peak_minus_baseline_mib": round(max(0, peak - baseline["rss_mib"]), 2),
+            "phase_max_sampled_rss_mib": phase_peaks,
+            "final_rss_mib": memory_snapshot()["rss_mib"],
+            "rounds": rounds, "case_count": len(cases),
             "median_total_ms": statistics.median(r["total_ms"] for r in results),
             "samples": results}
 
@@ -141,5 +204,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--merged", action="store_true")
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--extended", action="store_true")
     args = parser.parse_args()
-    write_json(args.report, benchmark(args.folder))
+    write_json(args.report, benchmark(args.folder, args.merged, args.rounds, args.extended))
