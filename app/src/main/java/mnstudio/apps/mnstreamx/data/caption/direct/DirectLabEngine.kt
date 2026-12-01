@@ -1,0 +1,116 @@
+package mnstudio.apps.mnstreamx.data.caption.direct
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OnnxTensorLike
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import mnstudio.apps.mnstreamx.data.caption.MappedCaptionSession
+import mnstudio.apps.mnstreamx.data.caption.MarianGreedySelection
+import mnstudio.apps.mnstreamx.data.caption.MarianModelConfig
+import mnstudio.apps.mnstreamx.data.caption.MarianTokenizer
+import java.io.File
+import java.nio.LongBuffer
+
+/** Split Group 3: one graph session at a time, independent histories and cache owners. */
+internal class DirectLabEngine(private val folder: File,
+    private val checkpoint: (String, Long) -> Unit) : AutoCloseable {
+    private val config = MarianModelConfig.read(folder)
+    private val env = OrtEnvironment.getEnvironment()
+    private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX)
+
+    private class State(val limit: Int, val mask: OnnxTensor) : AutoCloseable {
+        val history = ArrayList<Long>()
+        var encoded: OrtSession.Result? = null
+        var first: OrtSession.Result? = null
+        var past: OrtSession.Result? = null
+        var ended = false
+        override fun close() {
+            try { if (past !== first) past?.close() } finally {
+                try { first?.close() } finally {
+                    try { encoded?.close() } finally { mask.close() }
+                }
+            }
+        }
+    }
+
+    private fun tensor(ids: LongArray) = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, ids.size.toLong()))
+    private fun value(result: OrtSession.Result, name: String) = result.get(name).orElseThrow {
+        IllegalStateException("Missing ONNX output: $name")
+    } as OnnxTensor
+
+    private fun open(name: String, extra: Long): MappedCaptionSession {
+        checkpoint("load:$name", extra)
+        // Existing app ARMv7 conservative profile: no graph optimizers, one thread, no prepacking.
+        return MappedCaptionSession.open(env, folder.resolve(name))
+    }
+
+    private fun step(session: OrtSession, state: State, first: Boolean) {
+        checkpoint(if (first) "first-token" else "cached-token", 24)
+        tensor(longArrayOf(state.history.lastOrNull() ?: config.start)).use { ids ->
+            val feed = hashMapOf<String, OnnxTensorLike>("input_ids" to ids, "encoder_attention_mask" to state.mask)
+            if (first) feed["encoder_hidden_states"] = value(checkNotNull(state.encoded), "last_hidden_state")
+            else for (name in session.inputNames.filter { it.startsWith("past_key_values.") }) {
+                val owner = if (name.contains(".encoder.")) state.first else state.past
+                feed[name] = value(checkNotNull(owner), name.replaceFirst("past_key_values.", "present."))
+            }
+            check(feed.keys == session.inputNames) { "Unexpected decoder inputs" }
+            val result = session.run(feed)
+            val old = state.past
+            if (first) state.first = result
+            state.past = result
+            if (old != null && old !== state.first) old.close()
+            val token = MarianGreedySelection.next(value(result, "logits").floatBuffer,
+                config.vocabulary, config.pad, config.start, state.history)
+            if (token == config.eos) state.ended = true else state.history.add(token)
+        }
+    }
+
+    fun translate(texts: List<String>, delivered: (Int, String, Long) -> Unit) {
+        require(texts.size in 1..DirectLabPolicy.MAX_GROUP)
+        val began = System.nanoTime()
+        val states = ArrayList<State>()
+        try {
+            open("encoder_model.onnx", 144).use { encoder ->
+                for (text in texts) {
+                    checkpoint("encode", 24)
+                    val ids = codec.encode(text)
+                    val state = State(DirectLabPolicy.tokenLimit(ids.size), tensor(LongArray(ids.size) { 1 }))
+                    states.add(state)
+                    tensor(ids).use { input ->
+                        state.encoded = encoder.session.run(mapOf("input_ids" to input, "attention_mask" to state.mask))
+                    }
+                }
+            }
+            open("decoder_model.onnx", 192).use { decoder ->
+                for (state in states) {
+                    step(decoder.session, state, true)
+                    val encoded = state.encoded; state.encoded = null; encoded?.close()
+                }
+            }
+            fun finish(index: Int, state: State) {
+                check(state.ended) { "Decoder token limit without EOS" }
+                val translated = codec.decode(state.history)
+                check(translated.any { it.isLetter() && Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }) {
+                    "No Arabic output"
+                }
+                delivered(index, translated, (System.nanoTime() - began) / 1_000_000L)
+            }
+            if (states.any { !it.ended }) {
+                open("decoder_with_past_model.onnx", 192).use { decoder ->
+                    for ((index, state) in states.withIndex()) {
+                        while (!state.ended && state.history.size < state.limit) step(decoder.session, state, false)
+                        finish(index, state)
+                    }
+                }
+            } else states.forEachIndexed(::finish)
+        } finally {
+            // Every state is independently owned. Close all even when one close fails.
+            var failure: Exception? = null
+            for (state in states.asReversed()) try { state.close() } catch (e: Exception) { if (failure == null) failure = e }
+            failure?.let { throw it }
+        }
+        checkpoint("group-released", 0)
+    }
+
+    override fun close() = codec.close()
+}

@@ -1,13 +1,18 @@
 package mnstudio.apps.mnstreamx.ui.screen.settings
 
+import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import mnstudio.apps.mnstreamx.BuildConfig
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabActivity
+import mnstudio.apps.mnstreamx.domain.parental.ParentalSection
+import mnstudio.apps.mnstreamx.ui.screen.parental.LocalParentalSession
 import mnstudio.apps.mnstreamx.R
 import mnstudio.apps.mnstreamx.domain.model.CaptionMode
 import mnstudio.apps.mnstreamx.ui.screen.home.HomeCaptionHost
@@ -52,6 +57,14 @@ internal fun SettingsSection(category: SettingsCategory, labels: SettingsLabels,
                 "Translation runs during playback. Opening settings starts neither translation nor a stream.",
                 "Übersetzung läuft während der Wiedergabe. Einstellungen starten weder Übersetzung noch Stream."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val context = LocalContext.current
+            val access = LocalParentalSession.current
+            SettingsActionRow(text("اختبار الترجمة المباشرة", "Test direct translation", "Direktübersetzung testen"),
+                text("اختبار مستقل للبولندية والعربية، دون تشغيل البث", "Standalone Polish to Arabic test; no playback", "Separater PL-AR-Test ohne Wiedergabe"),
+                category = category, modifier = Modifier.testTag("settings-direct-lab"), focusKey = "settings-direct-lab") {
+                if (access.state.allows(ParentalSection.SETTINGS)) context.startActivity(Intent(context, DirectLabActivity::class.java))
+                else access.model?.requestPin()
+            }
         }
         SettingsCategory.PARENTAL -> SettingsActionRow(stringResource(R.string.parental_title),
             labels.description(category), category = category, modifier = Modifier.focusRequester(first).testTag("settings-open-parental"), focusKey = "settings-open-parental") { onAction(SettingsAction.PARENTAL) }

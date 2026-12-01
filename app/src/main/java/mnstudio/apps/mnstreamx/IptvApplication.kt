@@ -12,6 +12,7 @@ import dagger.hilt.android.HiltAndroidApp
 class IptvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        if (Application.getProcessName() == "$packageName:direct_lab") return
         LivePlaybackHealthJournal.attachHistory(DeviceLivePlaybackHistory.forApp(this))
     }
 

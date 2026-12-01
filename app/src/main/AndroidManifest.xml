@@ -60,6 +60,12 @@
             android:process=":polish_captions" />
 
         <activity
+            android:name=".data.caption.direct.DirectLabActivity"
+            android:exported="false"
+            android:process=":direct_lab"
+            android:screenOrientation="landscape" />
+
+        <activity
             android:name=".MainActivity"
             android:banner="@drawable/mn_streamx_tv_banner"
             android:exported="true"

@@ -1,0 +1,282 @@
+package mnstudio.apps.mnstreamx.data.caption.direct
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.util.AtomicFile
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import mnstudio.apps.mnstreamx.diagnostics.DiagnosticSharing
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+
+/** Opt-in diagnostics in :direct_lab, never used by live playback. No audio or credentials. */
+class DirectLabActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val folder by lazy { File(noBackupFilesDir, "direct-lab/phase5-model") }
+    private val report by lazy { AtomicFile(File(noBackupFilesDir, "direct-lab/latest.json")) }
+    private lateinit var status: TextView
+    private lateinit var importButton: Button
+    private lateinit var testButton: Button
+    private lateinit var shareButton: Button
+    private lateinit var exportButton: Button
+    private lateinit var deleteButton: Button
+    private var busy = false
+    private var testing = false
+    private val watchdog = Runnable {
+        // Do not wait on a possibly blocked native call. The last atomic checkpoint survives.
+        if (busy) terminateWorker()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 24)
+        }
+        layout.addView(TextView(this).apply { text = "Direktübersetzung testen · PL → AR"; textSize = 24f })
+        layout.addView(TextView(this).apply {
+            text = "Experimentell. Keine Wiedergabe oder Vosk während des Tests. " +
+                "Bitte nur das Modell-ZIP aus dem erfolgreichen Phase-5-Labor importieren."
+            textSize = 16f
+        })
+        fun button(label: String, action: () -> Unit): Button = Button(this).apply {
+            text = label; isFocusable = true; setOnClickListener { action() }; layout.addView(this)
+        }
+        importButton = button("Modell-ZIP importieren") { pickModel() }
+        testButton = button("Test starten · 12 Sätze einzeln + in Dreiergruppen") { startTest() }
+        shareButton = button("Bericht teilen") { shareReport() }
+        exportButton = button("Bericht speichern (USB/Dateien)") { exportReport() }
+        deleteButton = button("Importiertes Modell löschen") {
+            if (!busy) { val removed = !folder.exists() || folder.deleteRecursively(); refresh(if (removed) "Modell gelöscht." else "Löschen fehlgeschlagen.") }
+        }
+        button("Zurück / Test abbrechen") { if (busy) terminateWorker() else finish() }
+        status = TextView(this).apply { textSize = 16f; setTextIsSelectable(true) }
+        layout.addView(status)
+        setContentView(ScrollView(this).apply { addView(layout) })
+        refresh(readReport()?.let { data ->
+            if (data.optString("status") == "running") "Vorheriger Test unterbrochen. Letzter Messpunkt: ${data.optString("stage")}. Bericht teilen."
+            else summarize(data)
+        } ?: "Noch kein Testbericht.")
+        if (folder.exists()) testButton.requestFocus() else importButton.requestFocus()
+    }
+
+    private fun refresh(message: String) {
+        status.text = message
+        importButton.isEnabled = !busy && !folder.exists()
+        testButton.isEnabled = !busy && folder.exists()
+        deleteButton.isEnabled = !busy && folder.exists()
+        shareButton.isEnabled = !busy && report.baseFile.isFile
+        exportButton.isEnabled = shareButton.isEnabled
+    }
+
+    private fun pickModel() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
+        try { startActivityForResult(intent, PICK_MODEL) }
+        catch (_: android.content.ActivityNotFoundException) { refresh("Kein Dateiauswahldienst vorhanden. Modellimport auf diesem TV nicht möglich.") }
+    }
+
+    @Deprecated("Activity result is local to this isolated diagnostic screen")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || busy) return
+        val uri = data?.data ?: return
+        if (requestCode == SAVE_REPORT) {
+            execute("Bericht wird gespeichert …", isTest = false) {
+                val bytes = report.readFully()
+                checkNotNull(contentResolver.openOutputStream(uri, "w")).use { it.write(bytes) }
+                "Bericht gespeichert."
+            }
+            return
+        }
+        if (requestCode != PICK_MODEL) return
+        execute("Modell wird geprüft und importiert …", isTest = false) {
+            DirectLabBundle.install(checkNotNull(contentResolver.openInputStream(uri)), folder)
+            "Modell verifiziert. Test kann gestartet werden."
+        }
+    }
+
+    private fun execute(message: String, isTest: Boolean, action: () -> String) {
+        if (busy) return
+        busy = true; testing = isTest; refresh(message)
+        main.postDelayed(watchdog, DirectLabPolicy.TIMEOUT_MS)
+        worker.execute {
+            val result = try { action() } catch (e: Exception) { "Fehler: ${e.message ?: e.javaClass.simpleName}" }
+            main.post {
+                main.removeCallbacks(watchdog)
+                busy = false; testing = false
+                if (!isFinishing && !isDestroyed) refresh(result)
+            }
+        }
+    }
+
+    private fun startTest() = execute("Test läuft. Bitte nicht zur Wiedergabe wechseln …", isTest = true) {
+        val samples = JSONArray()
+        val checkpoints = JSONArray()
+        val groups = JSONArray()
+        var differences = 0
+        val data = JSONObject().put("schema", 1).put("status", "running")
+            .put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+            .put("abis", JSONArray(Build.SUPPORTED_ABIS.toList())).put("process_64_bit", Process.is64Bit())
+            .put("sdk", Build.VERSION.SDK_INT).put("policy", "split-group3/no-opt/1-thread/no-prepack")
+            .put("revision", DirectLabPolicy.REVISION).put("samples", samples).put("checkpoints", checkpoints)
+            .put("groups", groups)
+            .put("audio_tested", false).put("playback_tested", false)
+        val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        var lastSample = Long.MIN_VALUE
+        var peak = 0L
+        var previousStage = ""
+        val started = SystemClock.elapsedRealtime()
+        fun checkpoint(stage: String, extraMiB: Long) {
+            check(!Thread.currentThread().isInterrupted) { "Cancelled" }
+            val now = SystemClock.elapsedRealtime()
+            val changed = stage != previousStage
+            if (!changed && lastSample != Long.MIN_VALUE && now - lastSample < 250L) return
+            lastSample = now; previousStage = stage
+            val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+            val raw = File("/proc/self/status").readText()
+            val rss = checkNotNull(DirectLabPolicy.memoryKb(raw, "VmRSS")) { "RSS unavailable" }
+            val hwm = checkNotNull(DirectLabPolicy.memoryKb(raw, "VmHWM")) { "HWM unavailable" }
+            peak = maxOf(peak, rss, hwm)
+            data.put("stage", stage).put("peak_rss_kib", peak)
+                .put("last_rss_kib", rss).put("last_hwm_kib", hwm)
+                .put("available_bytes", memory.availMem).put("threshold_bytes", memory.threshold)
+                .put("elapsed_ms", now - started)
+            if (changed && checkpoints.length() < 300) {
+                checkpoints.put(JSONObject().put("stage", stage).put("elapsed_ms", now-started)
+                    .put("rss_kib", rss).put("hwm_kib", hwm).put("available_bytes", memory.availMem))
+                save(data)
+            }
+            check(peak <= 384 * 1024L && DirectLabPolicy.admitted(memory.availMem, memory.threshold, memory.lowMemory, extraMiB)) {
+                "Sicherheitsstopp: RAM-Limit / Speicherdruck ($stage)"
+            }
+            if (changed && stage.startsWith("load:")) {
+                val progress = "$stage · ${peak / 1024} MiB · ${samples.length()}/24"
+                main.post { if (testing && !isFinishing) status.text = progress }
+            }
+        }
+        try {
+            save(data)
+            checkpoint("admission", 256)
+            DirectLabBundle.verify(folder)
+            checkpoint("tokenizer", 64)
+            val outputs = HashMap<String, String>()
+            DirectLabEngine(folder, ::checkpoint).use { engine ->
+                for (group in listOf(1, 3)) {
+                    for (batch in SAMPLE_TEXTS.chunked(group)) {
+                        val began = SystemClock.elapsedRealtime()
+                        engine.translate(batch) { index, output, ready ->
+                            val source = batch[index]
+                            if (group == 1) outputs[source] = output
+                            val same = outputs[source] == output
+                            val host = HOST_OUTPUTS[SAMPLE_TEXTS.indexOf(source)] == output
+                            if (!same || !host) differences++
+                            samples.put(JSONObject().put("group", group).put("polish", source)
+                                .put("arabic", output).put("ready_ms", ready)
+                                .put("same_as_single", same).put("same_as_host", host))
+                            save(data)
+                        }
+                        groups.put(JSONObject().put("size", batch.size)
+                            .put("wall_ms_including_checkpoints", SystemClock.elapsedRealtime() - began))
+                        save(data)
+                    }
+                }
+            }
+            checkpoint("finished", 0)
+            data.put("status", if (differences == 0) "completed" else "completed-with-differences")
+                .put("completed", samples.length()).put("differences", differences)
+        } catch (e: Exception) {
+            data.put("status", "stopped").put("completed", samples.length())
+                .put("error", (e.message ?: e.javaClass.simpleName).take(1000))
+        } finally { save(data) }
+        summarize(data)
+    }
+
+    private fun save(data: JSONObject) {
+        check(report.baseFile.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
+        val stream = report.startWrite()
+        try { stream.write(data.toString(2).toByteArray(Charsets.UTF_8)); report.finishWrite(stream) }
+        catch (e: Exception) { report.failWrite(stream); throw e }
+    }
+
+    private fun readReport(): JSONObject? = try { JSONObject(String(report.readFully(), Charsets.UTF_8)) }
+        catch (_: Exception) { null }
+    private fun summarize(data: JSONObject): String = "Status: ${data.optString("status")}\n" +
+        "Sätze: ${data.optJSONArray("samples")?.length() ?: 0}/24\n" +
+        "Peak RSS: ${data.optLong("peak_rss_kib") / 1024} MiB\n" +
+        "Letzter Schritt: ${data.optString("stage")}\n${data.optString("error")}\n" +
+        "Abweichungen: ${data.optInt("differences")}\n" +
+        (data.optJSONArray("samples")?.let { rows ->
+            (0 until minOf(rows.length(), 12)).joinToString("\n") { i ->
+                val row = rows.getJSONObject(i)
+                "${row.optString("polish")} → ${row.optString("arabic")} (${row.optLong("ready_ms")} ms)"
+            }
+        } ?: "")
+
+    private fun exportReport() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "MN-StreamX-Direct-Android-Report.json")
+        try { startActivityForResult(intent, SAVE_REPORT) }
+        catch (_: android.content.ActivityNotFoundException) { refresh("Kein Dateiauswahldienst vorhanden. Bitte Bericht teilen.") }
+    }
+
+    private fun shareReport() {
+        try {
+            val data = checkNotNull(readReport())
+            val dir = File(cacheDir, "diagnostic-reports").apply { mkdirs() }
+            val file = File(dir, "mnstreamx-diagnostics-direct-pl-ar.txt")
+            file.writeText(data.toString(2))
+            startActivity(DiagnosticSharing(this).intent(file, "Direktübersetzung – Bericht"))
+        } catch (e: Exception) { refresh("Bericht kann nicht geteilt werden: ${e.message}") }
+    }
+
+    private fun terminateWorker() {
+        // Only this non-exported diagnostic process may be terminated. Never kill the main app.
+        if (android.app.Application.getProcessName() != "$packageName:direct_lab") return
+        finish()
+        Process.killProcess(Process.myPid())
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (busy) terminateWorker()
+    }
+    override fun onDestroy() {
+        main.removeCallbacks(watchdog)
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val PICK_MODEL = 501
+        private const val SAVE_REPORT = 502
+        private val HOST_OUTPUTS = listOf(
+            "صباح الخير، كيف حالك؟", "ستمطر الليلة", "لا أعرف ما حدث", "القطار سيغادر خلال 5 دقائق",
+            "انتظر، سأعود حالاً", "لقد تحدثنا عن هذه المشكلة بالأمس لكننا لم نجد حلاً بعد",
+            "لا تفتحي الباب حتى أعود", "هل يمكنك أن تعيد الجملة الأخيرة؟", "سوف نلتقي غداً في الثامنة",
+            "لم أشتري تذكرة لأن القطار كان متأخراً", "هذا ليس صحيحاً، علينا التحقق من المعلومات",
+            "إذا كان لديك وقت لنتحدث عن هذا بعد العمل"
+        )
+        private val SAMPLE_TEXTS = listOf(
+            "Dzień dobry, jak się masz?", "Dzisiaj będzie padał deszcz.", "Nie wiem, co się stało.",
+            "Pociąg odjeżdża za pięć minut.", "Proszę poczekać, zaraz wrócę.",
+            "Wczoraj rozmawialiśmy o tym problemie, ale nadal nie znaleźliśmy rozwiązania.",
+            "Nie otwieraj drzwi, dopóki nie wrócę.", "Czy możesz powtórzyć ostatnie zdanie?",
+            "Spotkamy się jutro o godzinie ósmej.", "Nie kupiłem biletu, ponieważ pociąg był opóźniony.",
+            "To nie jest prawda. Musimy sprawdzić informacje.", "Jeśli masz czas, porozmawiajmy o tym po pracy."
+        )
+    }
+}
