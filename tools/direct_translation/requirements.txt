@@ -1,0 +1,9 @@
+Python 3.11. Install torch CPU 2.6.0 first (see workflow).
+transformers==4.48.3
+optimum==1.24.0
+huggingface-hub==0.28.1
+onnx==1.17.0
+onnxruntime==1.23.2
+numpy==1.26.4
+sentencepiece==0.2.0
+sacremoses==0.1.1
