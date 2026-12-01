@@ -12,6 +12,8 @@ interface CaptionAudioInput {
     val languageHint: String? get() = null
     val positionUs: Long
     fun open(): CaptionFeed
+    /** Opt in to a bounded FIFO for the isolated Polish speech route. */
+    fun openBuffered(): CaptionFeed = open()
     /** Future audio windows only; the renderer owns its sample buffer. */
     fun limitWindow(millis: Int) = Unit
 }

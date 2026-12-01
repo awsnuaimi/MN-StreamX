@@ -6,7 +6,9 @@ class CaptionTranslationContinuity(private val now: () -> Long = { System.nanoTi
     private var resumeAt: Long? = null
     val consecutiveDeadlines get() = failures
 
-    fun shouldTranslate(): Boolean = resumeAt?.let { now() >= it } ?: true
+    fun remainingDelayMillis(): Long = resumeAt?.let { (it - now()).coerceAtLeast(0) } ?: 0L
+
+    fun shouldTranslate(): Boolean = remainingDelayMillis() == 0L
 
     fun deadline() {
         failures = (failures + 1).coerceAtMost(4)

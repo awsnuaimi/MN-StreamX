@@ -247,7 +247,7 @@ internal class PolishCaptionClient(
                 val audio = launch {
                     ready.await()
                     val peer = remote ?: return@launch
-                    input.open().use { feed ->
+                    input.openBuffered().use { feed ->
                         for (window in feed.windows) {
                             if (window.samples.size > PolishCaptionWire.MAX_SAMPLES) continue
                             val data = Bundle().apply {

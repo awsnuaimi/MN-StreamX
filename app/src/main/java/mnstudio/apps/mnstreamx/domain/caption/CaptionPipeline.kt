@@ -12,7 +12,7 @@ import java.util.concurrent.TimeoutException
 class CaptionPipelineState(val progress: CaptionProgress = CaptionProgress(), val cue: CaptionCue? = null,
     val processingMillis: Long? = null, val timing: CaptionTiming? = null) : java.io.Serializable
 
-/** Serial inference, one waiting window, bounded latency, and generation-checked publication. */
+/** Serial inference, bounded waiting audio and latency, and generation-checked publication. */
 class CaptionPipeline(private val scope: CoroutineScope, private val worker: CoroutineDispatcher,
     private val models: CaptionModels, private val speech: SpeechEngineFactory,
     private val translators: CaptionTranslatorFactory, private val device: CaptionDevice,
@@ -113,11 +113,17 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     keepListeningOnDeadline = true)
                             else CaptionWindowRecovery(initialWindow)
                             val translationContinuity = CaptionTranslationContinuity(now)
+                            val polish = backend == TranslationBackend.OFFLINE_POLISH_VOSK
+                            val translationCache = if (polish) CaptionTranslationCache() else null
                             input.limitWindow(recovery.windowMillis)
-                            input.open().use { feed ->
+                            val audioFeed = if (polish) input.openBuffered() else input.open()
+                            audioFeed.use { feed ->
                                 var throughput = CaptionThroughput()
                                 status(CaptionStatus.LISTENING)
                                 while (true) {
+                                    // Polish keeps queued speech during recovery instead of consuming it
+                                    // only to discard it. The bounded FIFO still limits backlog.
+                                    if (polish) delay(translationContinuity.remainingDelayMillis())
                                     val window = withTimeoutOrNull(12000) { feed.windows.receiveCatching() }?.getOrNull()
                                     if (window == null) { status(CaptionStatus.UNAVAILABLE); break }
                                     currentCoroutineContext().ensureActive()
@@ -125,13 +131,15 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                         clearRecoveryOnSilence()
                                         continue
                                     }
-                                    if (window.samples.size < 16000 || !recovery.accepts(window) ||
+                                    // A smaller future capture window must not invalidate previously queued PCM.
+                                    val oversized = if (polish) window.samples.size > 80_000 else !recovery.accepts(window)
+                                    if (window.samples.size < 16000 || oversized ||
                                         CaptionPresentation.tooOld(window, input.positionUs, CaptionPresentation.MAX_WINDOW_LAG_MS)) {
                                         if (window.samples.size >= 16000) CaptionDiagnosticJournal.record(
                                             "CAPTION_SKIP", 0, "reason=stale_or_oversize")
                                         continue
                                     }
-                                    if (source != textTarget && !translationContinuity.shouldTranslate()) {
+                                    if (!polish && source != textTarget && !translationContinuity.shouldTranslate()) {
                                         CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translation_cooldown")
                                         continue
                                     }
@@ -156,7 +164,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                             CaptionStatus.ADAPTING, stage = error.stage,
                                             elapsedMillis = error.elapsedMillis, budgetMillis = error.budgetMillis))
                                         // After repeated Vosk deadlines, yield with the model
-                                        // released while the conflated input keeps fresh audio.
+                                        // released while the bounded input keeps fresh audio.
                                         delay(recovery.retryDelayMillis)
                                         continue
                                     }
@@ -207,18 +215,22 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                         continue
                                     }
                                     val needsText = detected != textTarget && result.text.isNotBlank()
-                                    if (needsText && !retain) voice.releaseWorkingMemory()
+                                    val cached = if (needsText && detected == "pl") translationCache?.get(result.text) else null
+                                    if (needsText && cached == null && !retain) voice.releaseWorkingMemory()
                                     val translationStarted = now()
                                     var delayed = false
                                     val translated = when {
                                         result.text.isBlank() -> ""
                                         detected == textTarget -> result.text
+                                        cached != null -> cached
                                         else -> try {
                                             if (preparedSource != detected) {
                                                 text.prepareRoute(detected, textTarget) { status(CaptionStatus.DOWNLOADING, it) }
                                                 preparedSource = detected
                                             }
-                                            text.translate(result.text)
+                                            text.translate(result.text).also { value ->
+                                                if (detected == "pl") translationCache?.remember(result.text, value)
+                                            }
                                         } catch (error: CaptionDeadlineException) {
                                             currentCoroutineContext().ensureActive()
                                             if (token != generation) break

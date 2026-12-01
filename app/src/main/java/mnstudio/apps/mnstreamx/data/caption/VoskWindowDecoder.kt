@@ -12,7 +12,7 @@ internal interface VoskWindowRecognizer {
     fun finish(): String
 }
 
-/** Finalize accepted audio when the decode allowance is used up. */
+/** Polish windows consume every sample; other Vosk routes retain their decode allowance. */
 internal class VoskWindowDecoder(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
@@ -26,7 +26,7 @@ internal class VoskWindowDecoder(
         var offset = 0
         while (offset < samples.size) {
             context.ensureActive()
-            if (offset > 0 && now() - started >= 8000) break
+            if (language != "pl" && offset > 0 && now() - started >= 8000) break
             val count = minOf(1600, samples.size - offset)
             voice.accept(CaptionPcm16.shorts(samples, offset, count))
                 ?.takeIf { it.isNotBlank() }?.let(parts::add)

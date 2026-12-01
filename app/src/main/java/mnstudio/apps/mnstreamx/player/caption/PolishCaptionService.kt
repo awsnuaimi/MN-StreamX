@@ -6,7 +6,6 @@ import android.os.*
 import dagger.hilt.android.AndroidEntryPoint
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCheckpoint
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
 import mnstudio.apps.mnstreamx.di.CaptionWorker
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.*
@@ -30,7 +29,7 @@ class PolishCaptionService : Service() {
     private var active: Session? = null
 
     private inner class Session(val id: Int, val client: Messenger) : CaptionAudioInput {
-        val frames = Channel<AudioWindow>(Channel.CONFLATED)
+        val frames = CaptionAudioBuffer.polish()
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
         var observer: Job? = null
         var memoryStop: CaptionProgress? = null

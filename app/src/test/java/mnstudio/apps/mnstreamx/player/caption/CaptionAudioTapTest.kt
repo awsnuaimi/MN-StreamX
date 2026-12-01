@@ -47,6 +47,39 @@ class CaptionAudioTapTest {
         feed.close(); push(16000000)
         assertTrue(feed.windows.tryReceive().isClosed)
     }
+    @Test fun bufferedPolishCaptureRetainsSixWindowsInOrderAndDropsOnlyOverflow() = runTest {
+        val tap = CaptionAudioTap()
+        tap.limitWindow(1500)
+        val feed = tap.openBuffered()
+        val pcm = ByteBuffer.allocate(16000 * 12 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(16000 * 12) { pcm.putShort(16000) }
+        pcm.flip()
+        tap.accept(pcm, 0, PcmFormat(16000, 1, 2))
+        repeat(6) { index ->
+            val window = feed.windows.receive()
+            assertEquals((index + 2) * 1500000L, window.startUs)
+            assertEquals(1500L, window.durationMillis)
+        }
+        assertTrue(feed.windows.tryReceive().isFailure)
+        assertEquals(0, pcm.position())
+        feed.close()
+    }
+
+    @Test fun bufferedAudioFromAnOldTimelineIsDiscarded() = runTest {
+        val tap = CaptionAudioTap()
+        tap.limitWindow(1500)
+        val feed = tap.openBuffered()
+        val pcm = ByteBuffer.allocate(48000).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(24000) { pcm.putShort(16000) }
+        pcm.flip()
+        tap.accept(pcm, 0, PcmFormat(16000, 1, 2))
+        tap.discontinuity()
+        assertTrue(feed.windows.tryReceive().isFailure)
+        tap.accept(pcm, 9000000, PcmFormat(16000, 1, 2))
+        assertEquals(9000000L, feed.windows.receive().startUs)
+        feed.close()
+    }
+
     @Test fun closingAnOldFeedDoesNotDetachTheNewChannel() = runTest {
         val tap = CaptionAudioTap(); val old = tap.open(); val fresh = tap.open()
         old.close()

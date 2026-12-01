@@ -1,16 +1,14 @@
 package mnstudio.apps.mnstreamx.player.caption
 
 import mnstudio.apps.mnstreamx.domain.caption.*
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 
 /** Only decoded audio from this player is copied. No microphone or system-wide capture. */
 class CaptionAudioTap : CaptionAudioInput {
-    private class Receiver {
-        val queue = Channel<AudioWindow>(1, BufferOverflow.DROP_OLDEST)
+    private class Receiver(buffered: Boolean) {
+        val queue = if (buffered) CaptionAudioBuffer.polish() else CaptionAudioBuffer.latest()
         var format: PcmFormat? = null
         var assembler: PcmWindowAssembler? = null
     }
@@ -31,19 +29,26 @@ class CaptionAudioTap : CaptionAudioInput {
     override fun limitWindow(millis: Int) {
         windowMillis = millis.coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000)
     }
-    override fun open(): CaptionFeed {
-        val receiver = Receiver()
-        active?.queue?.close()
+    override fun open(): CaptionFeed = open(false)
+
+    override fun openBuffered(): CaptionFeed = open(true)
+
+    private fun open(buffered: Boolean): CaptionFeed {
+        val receiver = Receiver(buffered)
+        active?.queue?.cancel()
         active = receiver
         return CaptionFeed(receiver.queue) {
             if (active === receiver) active = null
-            receiver.queue.close()
+            receiver.queue.cancel()
         }
     }
     fun position(value: Long) { positionUs = value }
     fun discontinuity() {
         positionUs = Long.MIN_VALUE
-        active?.assembler?.reset()
+        active?.let { receiver ->
+            receiver.assembler?.reset()
+            while (receiver.queue.tryReceive().isSuccess) { /* Drop audio from the old timeline. */ }
+        }
         changes.value++
     }
     fun accept(data: ByteBuffer, ptsUs: Long, format: PcmFormat?) {
