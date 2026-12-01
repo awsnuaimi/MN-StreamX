@@ -53,6 +53,11 @@ class PolishWorkerSafetyTest {
     @Test fun televisionBudgetAllowsColdSpeechAfterEachTranslationHandoff() = runTest {
         val windows = Channel<AudioWindow>(1)
         var speechResident = false
+        val sourceTexts = listOf("dzień dobry", "do zobaczenia")
+        val translatedTexts = mutableListOf<String>()
+        val residencyAtDecode = mutableListOf<Boolean>()
+        var speechCalls = 0
+        var releaseCalls = 0
         var translated = 0
         var speechClosed = false
         val device = object : CaptionDevice {
@@ -71,10 +76,14 @@ class PolishWorkerSafetyTest {
                 override val memoryStage get() = if (speechResident) CaptionResourcePolicy.LOCAL_WARM
                     else CaptionResourcePolicy.POLISH_VOSK_COLD
                 override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
+                    residencyAtDecode += speechResident
                     speechResident = true
-                    return SpeechText("pl", "dzień dobry", 0, 2000)
+                    return SpeechText("pl", sourceTexts[speechCalls++], 0, 2000)
                 }
-                override fun releaseWorkingMemory() { speechResident = false }
+                override fun releaseWorkingMemory() {
+                    releaseCalls++
+                    speechResident = false
+                }
                 override fun cancel() = Unit
                 override fun close() { speechResident = false; speechClosed = true }
             }
@@ -84,6 +93,7 @@ class PolishWorkerSafetyTest {
             override suspend fun translate(text: String): String {
                 assertFalse(speechResident)
                 translated++
+                translatedTexts += text
                 return "مرحبا"
             }
             override fun cancel() = Unit
@@ -102,8 +112,13 @@ class PolishWorkerSafetyTest {
             windows.send(AudioWindow(FloatArray(32000), it * 2000000L))
             runCurrent()
             assertEquals("مرحبا", pipeline.uiState.value.cue?.text)
+            assertEquals(it * 2000000L, pipeline.uiState.value.cue?.startUs)
         }
+        assertEquals(2, speechCalls)
         assertEquals(2, translated)
+        assertEquals(sourceTexts, translatedTexts)
+        assertEquals(listOf(true, false), residencyAtDecode)
+        assertEquals(2, releaseCalls)
         pipeline.stop()
         runCurrent()
         assertTrue(speechClosed)

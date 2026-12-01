@@ -23,6 +23,8 @@ class PolishSpeechContinuityTest {
         var feedClosed = false
         var failUntil = 0
         var completeAfterMillis = 100L
+        var speechTexts = listOf("dzień dobry")
+        val translatedTexts = mutableListOf<String>()
         val processedWindows = mutableListOf<Int>()
         private val input = object : CaptionAudioInput {
             override val positionUs = Long.MIN_VALUE
@@ -42,7 +44,8 @@ class PolishSpeechContinuityTest {
                         throw CaptionDeadlineException(CaptionStage.SPEECH, 10164, 10000)
                     }
                     time += completeAfterMillis
-                    return SpeechText("pl", "dzień dobry", 0, samples.size * 1000L / 16000)
+                    val text = speechTexts[(calls - 1) % speechTexts.size]
+                    return SpeechText("pl", text, 0, samples.size * 1000L / 16000)
                 }
                 override fun recoverAfterDeadline() { recoveries++ }
                 override fun cancel() = Unit
@@ -52,6 +55,7 @@ class PolishSpeechContinuityTest {
                 override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
                 override suspend fun translate(text: String): String {
                     translations++
+                    translatedTexts += text
                     return "صباح الخير"
                 }
                 override fun cancel() = Unit
@@ -145,15 +149,21 @@ class PolishSpeechContinuityTest {
     @Test fun expensiveSuccessfulSpeechKeepsTheShorterWindowWithoutCyclingRecoveryMessages() = runTest {
         val session = Session(this)
         session.completeAfterMillis = 5000
+        // Distinct utterances force real translation calls despite the exact-match cache.
+        session.speechTexts = listOf("dzień dobry", "jak się masz", "do zobaczenia",
+            "bardzo dziękuję", "miłego wieczoru")
         session.start()
         repeat(5) {
             session.audio(it * 10000000L)
             assertEquals(1500, session.limit)
             assertEquals(CaptionStatus.LISTENING, session.pipeline.uiState.value.progress.status)
             assertEquals("صباح الخير", session.pipeline.uiState.value.cue?.text)
+            assertEquals(it * 10000000L, session.pipeline.uiState.value.cue?.startUs)
         }
         assertEquals(listOf(2000, 1500, 1500, 1500, 1500), session.processedWindows)
+        assertEquals(5, session.calls)
         assertEquals(5, session.translations)
+        assertEquals(session.speechTexts, session.translatedTexts)
         session.stop()
     }
 
