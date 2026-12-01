@@ -38,8 +38,18 @@ jobs:
           else
             echo "approved=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Phase 4 isolated model lifecycle and sustained memory test
-        run: python tools/direct_translation/phase4_pl_ar.py --output "$RUNNER_TEMP/mnx-pl-ar"
+      - name: Phase 5 sustained and real-time arrival simulation
+        run: python tools/direct_translation/phase5_pl_ar.py --output "$RUNNER_TEMP/mnx-pl-ar"
+      - name: Static Android model and ARM ABI audit
+        run: |
+          curl --fail --location --retry 3 --max-time 180 \
+            https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.23.2/onnxruntime-android-1.23.2.aar \
+            --output "$RUNNER_TEMP/onnxruntime-android.aar"
+          python tools/direct_translation/phase5_android_audit.py \
+            --folder "$RUNNER_TEMP/mnx-pl-ar/candidate" \
+            --aar "$RUNNER_TEMP/onnxruntime-android.aar" \
+            --gradle app/build.gradle \
+            --report "$RUNNER_TEMP/mnx-pl-ar/phase5-android-audit.json"
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
