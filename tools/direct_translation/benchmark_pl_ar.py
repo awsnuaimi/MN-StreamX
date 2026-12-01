@@ -1,14 +1,15 @@
 """Host-only, serial ONNX benchmark with the application's bounded greedy decoder."""
 import argparse
-import gc
 import json
 from pathlib import Path
+from dataclasses import replace
 import platform
 import statistics
 import time
 import unicodedata
 
 from prepare_pl_ar import GRAPHS, PREFIX, validate_metadata, write_json
+from phase3_profiles import BASE, PROFILES, profile_metadata, release_memory, session_options
 
 SAMPLES = (
     ("Dzień dobry, jak się masz?", "صباح الخير، كيف حالك؟"),
@@ -75,11 +76,14 @@ def banned_tokens(history, pad, start):
     return banned
 
 
-def benchmark(folder, merged=False, rounds=1, extended=False):
+def benchmark(folder, merged=False, rounds=1, extended=False, profile_name=None):
     import numpy as np
     import onnxruntime as ort
     import sentencepiece as spm
 
+    profile = PROFILES[profile_name] if profile_name else replace(BASE, merged=merged)
+    if profile_name and merged != profile.merged:
+        raise ValueError("Profile and decoder layout disagree")
     cfg = validate_metadata(folder)
     vocab = json.loads((folder / "vocab.json").read_text(encoding="utf-8"))
     reverse = {value: key for key, value in vocab.items()}
@@ -96,13 +100,7 @@ def benchmark(folder, merged=False, rounds=1, extended=False):
         peak = max(peak, snap["hwm_mib"])
         phase_peaks[phase] = max(phase_peaks.get(phase, 0), snap["rss_mib"])
     results = []
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    options.inter_op_num_threads = 1
-    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    options.enable_cpu_mem_arena = False
-    options.enable_mem_pattern = False
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    options = session_options(ort, profile)
 
     def load(name):
         return ort.InferenceSession(str(folder / name), sess_options=options, providers=["CPUExecutionProvider"])
@@ -115,8 +113,9 @@ def benchmark(folder, merged=False, rounds=1, extended=False):
         return dict(zip((item.name for item in session.get_outputs()),
                         session.run(None, {k: v for k, v in feed.items() if k in wanted})))
 
-    if not 1 <= rounds <= 5:
-        raise ValueError("Rounds must be between 1 and 5")
+    max_rounds = 20 if profile_name else 5
+    if not 1 <= rounds <= max_rounds:
+        raise ValueError(f"Rounds must be between 1 and {max_rounds}")
     cases = SAMPLES + EXTRA_SAMPLES if extended else SAMPLES
     for index, (text, reference) in enumerate(cases * rounds):
         began = time.perf_counter()
@@ -129,7 +128,7 @@ def benchmark(folder, merged=False, rounds=1, extended=False):
         hidden = outputs(encoder, {"input_ids": np.array([ids], dtype=np.int64), "attention_mask": mask})["last_hidden_state"]
         mark("encoder_inferred")
         del encoder
-        gc.collect()
+        release_memory(profile)
         mark("encoder_released")
         encoded_at = time.perf_counter()
         session = load(MERGED_GRAPH if merged else GRAPHS[1])
@@ -143,7 +142,7 @@ def benchmark(folder, merged=False, rounds=1, extended=False):
         for step in range(max_tokens):
             if step == 1 and not merged:
                 del session
-                gc.collect()
+                release_memory(profile)
                 session = load(GRAPHS[2])
                 mark("decoder_with_past_loaded")
             feed = {"input_ids": np.array([[history[-1] if history else start]], dtype=np.int64),
@@ -179,22 +178,28 @@ def benchmark(folder, merged=False, rounds=1, extended=False):
                 break
             history.append(selected)
         del session, hidden, first_cache, previous, result, feed, scores
-        gc.collect()
+        release_memory(profile)
         mark("decoder_released")
+        released = memory_snapshot()
+        peak = max(peak, released["hwm_mib"])
         translation = target.decode([reverse[i] for i in history if i != pad]).strip()
         if not has_arabic(translation):
             raise ValueError(f"No Arabic output for {text!r}: {translation!r}")
         results.append({"round": index // len(cases) + 1, "polish": text, "reference_arabic": reference, "output": translation,
                         "input_tokens": len(ids), "output_tokens": len(history), "eos": ended,
                         "encoder_ms": round((encoded_at - began) * 1000), "first_token_ms": first_token_ms,
-                        "total_ms": round((time.perf_counter() - began) * 1000), "peak_rss_mib": peak})
+                        "total_ms": round((time.perf_counter() - began) * 1000), "peak_rss_mib": peak,
+                        "released_rss_mib": released["rss_mib"]})
+    final = memory_snapshot()
+    peak = max(peak, final["hwm_mib"])
     return {"platform": platform.platform(), "machine": platform.machine(), "ort": ort.__version__,
-            "threads": 2, "decoder_layout": "merged" if merged else "split",
+            "threads": profile.threads, "runtime_profile": profile_metadata(profile_name or "legacy", profile),
+            "decoder_layout": "merged" if merged else "split",
             "memory_method": "linux-proc-status-v1", "baseline_rss_mib": baseline["rss_mib"],
             "baseline_peak_rss_mib": baseline["hwm_mib"], "peak_rss_mib": peak,
             "peak_minus_baseline_mib": round(max(0, peak - baseline["rss_mib"]), 2),
             "phase_max_sampled_rss_mib": phase_peaks,
-            "final_rss_mib": memory_snapshot()["rss_mib"],
+            "final_rss_mib": final["rss_mib"],
             "rounds": rounds, "case_count": len(cases),
             "median_total_ms": statistics.median(r["total_ms"] for r in results),
             "samples": results}
@@ -207,5 +212,6 @@ if __name__ == "__main__":
     parser.add_argument("--merged", action="store_true")
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--extended", action="store_true")
+    parser.add_argument("--profile", choices=tuple(PROFILES))
     args = parser.parse_args()
-    write_json(args.report, benchmark(args.folder, args.merged, args.rounds, args.extended))
+    write_json(args.report, benchmark(args.folder, args.merged, args.rounds, args.extended, args.profile))
