@@ -8,6 +8,17 @@ import java.util.zip.ZipInputStream
 
 /** Flat, bounded archive; no extraction of arbitrary paths or external model weights. */
 internal object DirectLabBundle {
+    private val pinnedMetadata = mapOf(
+        "LICENSE" to DirectLabPolicy.Graph(11358L, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+        "NOTICE" to DirectLabPolicy.Graph(200L, "4900d79b8165a12287dba86664e319ab36c903a2a72a68b43c70f675f596f215"),
+        "UPSTREAM-README.md" to DirectLabPolicy.Graph(2225L, "180e94a3eb1d7c50f9e15be4ec8eb33ab262339c6b261a8afd276c2ca47df663"),
+        "config.json" to DirectLabPolicy.Graph(1146L, "c8fddaa0c1a3582d6557b6db3ec4787c656381499fb2085789bac846557cfe89"),
+        "source.spm" to DirectLabPolicy.Graph(813819L, "aa7414850c3196a1a2f4d07b4ce7e5bcfe39d56b82447e7e3a41e1c661979203"),
+        "target.spm" to DirectLabPolicy.Graph(896962L, "b518864afe9d275d6c6901d80876edcebdabf5dd782df642dd4286e01b53aab2"),
+        "tokenizer_config.json" to DirectLabPolicy.Graph(44L, "355d27f5bf218b8f52fb107b3b5b98e9f24accbc5686e6121510257a3102db20"),
+        "vocab.json" to DirectLabPolicy.Graph(2197005L, "37cf08e2dbc58748d19312c2982024ea51551be014eb47756dea5c8e0c91707a")
+    )
+
     private fun hash(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { input ->
@@ -45,7 +56,8 @@ internal object DirectLabBundle {
             val size = asset.get("bytes").asLong
             val expected = asset.get("sha256").asString
             require(size == file.length() && expected.matches(Regex("[0-9a-f]{64}")))
-            DirectLabPolicy.graphs[name]?.let { require(it.bytes == size && it.sha256 == expected) { "Wrong Phase 5 graph: $name" } }
+            val pinned = checkNotNull(DirectLabPolicy.graphs[name] ?: pinnedMetadata[name])
+            require(pinned.bytes == size && pinned.sha256 == expected) { "Wrong Phase 5 asset: $name" }
             require(hash(file) == expected) { "SHA-256 mismatch: $name" }
             total += size
         }
@@ -53,7 +65,10 @@ internal object DirectLabBundle {
             total <= DirectLabPolicy.MAX_ARCHIVE_BYTES)
     }
 
-    fun install(input: InputStream, folder: File) {
+    fun install(
+        input: InputStream, folder: File,
+        progress: (Long) -> Unit = {}, beforeCommit: () -> Unit = {}
+    ) {
         input.use { stream ->
             require(!folder.exists()) { "Remove old model before importing" }
             val parent = checkNotNull(folder.parentFile)
@@ -80,11 +95,13 @@ internal object DirectLabBundle {
                                 size += n; total += n
                                 require(size <= limit && total <= DirectLabPolicy.MAX_ARCHIVE_BYTES) { "ZIP size limit" }
                                 output.write(buffer, 0, n)
+                                progress(total)
                             }
                         }
                         zip.closeEntry()
                     }
                 }
+                beforeCommit()
                 verify(staging)
                 check(staging.renameTo(folder)) { "Cannot commit model" }
             } finally { if (staging.exists()) staging.deleteRecursively() }

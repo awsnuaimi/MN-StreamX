@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,6 +21,8 @@ import mnstudio.apps.mnstreamx.diagnostics.DiagnosticSharing
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import java.net.InetAddress
 import java.util.concurrent.Executors
 
 /** Opt-in diagnostics in :direct_lab, never used by live playback. No audio or credentials. */
@@ -29,6 +33,9 @@ class DirectLabActivity : Activity() {
     private val report by lazy { AtomicFile(File(noBackupFilesDir, "direct-lab/latest.json")) }
     private lateinit var status: TextView
     private lateinit var importButton: Button
+    private lateinit var receiveButton: Button
+    private lateinit var pickerButton: Button
+    private lateinit var localChoices: LinearLayout
     private lateinit var testButton: Button
     private lateinit var shareButton: Button
     private lateinit var exportButton: Button
@@ -55,7 +62,11 @@ class DirectLabActivity : Activity() {
         fun button(label: String, action: () -> Unit): Button = Button(this).apply {
             text = label; isFocusable = true; setOnClickListener { action() }; layout.addView(this)
         }
-        importButton = button("Modell-ZIP importieren") { pickModel() }
+        importButton = button("Modell-ZIP suchen (Downloads / USB)") { scanLocal() }
+        localChoices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(localChoices)
+        receiveButton = button("Modell vom Handy empfangen (WLAN / LAN)") { receiveModel() }
+        pickerButton = button("System-Dateiauswahl (optional)") { pickModel() }
         testButton = button("Test starten · 12 Sätze einzeln + in Dreiergruppen") { startTest() }
         shareButton = button("Bericht teilen") { shareReport() }
         exportButton = button("Bericht speichern (USB/Dateien)") { exportReport() }
@@ -63,7 +74,7 @@ class DirectLabActivity : Activity() {
             if (!busy) { val removed = !folder.exists() || folder.deleteRecursively(); refresh(if (removed) "Modell gelöscht." else "Löschen fehlgeschlagen.") }
         }
         button("Zurück / Test abbrechen") { if (busy) terminateWorker() else finish() }
-        status = TextView(this).apply { textSize = 16f; setTextIsSelectable(true) }
+        status = TextView(this).apply { textSize = 16f; isFocusable = false }
         layout.addView(status)
         setContentView(ScrollView(this).apply { addView(layout) })
         refresh(readReport()?.let { data ->
@@ -75,11 +86,80 @@ class DirectLabActivity : Activity() {
 
     private fun refresh(message: String) {
         status.text = message
-        importButton.isEnabled = !busy && !folder.exists()
+        val canImport = !busy && !folder.exists()
+        importButton.isEnabled = canImport
+        receiveButton.isEnabled = canImport
+        pickerButton.isEnabled = canImport
+        for (i in 0 until localChoices.childCount) localChoices.getChildAt(i).isEnabled = canImport
+        if (folder.exists()) localChoices.removeAllViews()
         testButton.isEnabled = !busy && folder.exists()
         deleteButton.isEnabled = !busy && folder.exists()
         shareButton.isEnabled = !busy && report.baseFile.isFile
         exportButton.isEnabled = shareButton.isEnabled
+    }
+
+    private fun scanLocal() {
+        localChoices.removeAllViews()
+        execute("Lesbare Downloads und USB-Speicher werden gesucht …", isTest = false) {
+            val files = DirectLabFiles.find(this)
+            main.post {
+                if (!isFinishing && !isDestroyed) {
+                    files.forEach { file ->
+                        localChoices.addView(Button(this).apply {
+                            text = "${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB\n${file.parent}"
+                            isFocusable = true
+                            setOnClickListener { importFile(file) }
+                        })
+                    }
+                }
+            }
+            if (files.isEmpty()) "Keine lesbare Modell-ZIP gefunden. Android kann fremde Downloads sperren. Bitte Modell vom Handy empfangen auswählen."
+            else "${files.size} Modell-ZIP gefunden. Mit OK Datei auswählen."
+        }
+    }
+
+    private fun importFile(file: File) = execute("Modell wird geprüft und importiert …", isTest = false) {
+        installModel(file.inputStream())
+        "Modell verifiziert. Test kann gestartet werden."
+    }
+
+    @Suppress("DEPRECATION")
+    private fun lanAddress(): InetAddress? {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+        return manager.allNetworks.asSequence().filter { network ->
+            val caps = manager.getNetworkCapabilities(network)
+            caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }.flatMap { network ->
+            manager.getLinkProperties(network)?.linkAddresses.orEmpty().asSequence().map { it.address }
+        }.firstOrNull(DirectLabTransfer::privateIpv4)
+    }
+
+    private fun receiveModel() = execute("Lokaler Empfang wird vorbereitet …", isTest = false,
+        timeoutMs = DirectLabTransfer.WINDOW_MS + 30_000L) {
+        val address = checkNotNull(lanAddress()) { "TV mit einem privaten WLAN/LAN verbinden." }
+        DirectLabTransfer.receive(address, ready = { url ->
+            main.post {
+                if (!isFinishing && !isDestroyed) status.text = "Am Handy im selben vertrauenswürdigen WLAN öffnen:\n$url\nZIP auswählen und senden. Empfang endet nach Import oder Abbruch. Nicht im Gastnetz verwenden."
+                status.requestRectangleOnScreen(android.graphics.Rect(0, 0, status.width, status.height), true)
+            }
+        }, install = { body -> installModel(body, body::finish) })
+        "Modell verifiziert. Test kann gestartet werden."
+    }
+
+    private fun installModel(input: InputStream, beforeCommit: () -> Unit = {}) {
+        var lastUpdate = 0L
+        DirectLabBundle.install(input, folder, progress = { bytes ->
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastUpdate >= 500L) {
+                lastUpdate = now
+                val amount = bytes / DirectLabPolicy.MIB
+                main.post { if (busy && !isFinishing && !isDestroyed) status.text = "Import: $amount MiB extrahiert …" }
+            }
+        }, beforeCommit = {
+            main.post { if (busy && !isFinishing && !isDestroyed) status.text = "SHA-256 wird geprüft …" }
+            beforeCommit()
+        })
     }
 
     private fun pickModel() {
@@ -104,21 +184,26 @@ class DirectLabActivity : Activity() {
         }
         if (requestCode != PICK_MODEL) return
         execute("Modell wird geprüft und importiert …", isTest = false) {
-            DirectLabBundle.install(checkNotNull(contentResolver.openInputStream(uri)), folder)
+            installModel(checkNotNull(contentResolver.openInputStream(uri)))
             "Modell verifiziert. Test kann gestartet werden."
         }
     }
 
-    private fun execute(message: String, isTest: Boolean, action: () -> String) {
+    private fun execute(message: String, isTest: Boolean, timeoutMs: Long = DirectLabPolicy.TIMEOUT_MS, action: () -> String) {
         if (busy) return
         busy = true; testing = isTest; refresh(message)
-        main.postDelayed(watchdog, DirectLabPolicy.TIMEOUT_MS)
+        main.postDelayed(watchdog, timeoutMs)
         worker.execute {
             val result = try { action() } catch (e: Exception) { "Fehler: ${e.message ?: e.javaClass.simpleName}" }
             main.post {
                 main.removeCallbacks(watchdog)
                 busy = false; testing = false
-                if (!isFinishing && !isDestroyed) refresh(result)
+                if (!isFinishing && !isDestroyed) {
+                    refresh(result)
+                    if (folder.exists()) testButton.requestFocus()
+                    else if (localChoices.childCount > 0) localChoices.getChildAt(0).requestFocus()
+                    else receiveButton.requestFocus()
+                }
             }
         }
     }

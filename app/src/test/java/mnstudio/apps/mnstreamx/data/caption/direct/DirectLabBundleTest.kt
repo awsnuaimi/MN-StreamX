@@ -39,4 +39,17 @@ class DirectLabBundleTest {
         assertTrue(runCatching { DirectLabBundle.install(archive("manifest.json", "{}".toByteArray()), model) }.isFailure)
         assertEquals("old", original.readText())
     }
+    @Test fun incompleteTransferCannotCommitAndRemovesStaging() {
+        val root = temporary.newFolder()
+        val model = root.resolve("model")
+        var invoked = false
+        val result = runCatching {
+            DirectLabBundle.install(archive("manifest.json", "{}".toByteArray()), model,
+                beforeCommit = { invoked = true; throw java.io.EOFException("Incomplete upload") })
+        }
+        assertTrue(invoked)
+        assertTrue(result.isFailure)
+        assertFalse(model.exists())
+        assertFalse(root.resolve("model.incoming").exists())
+    }
 }
