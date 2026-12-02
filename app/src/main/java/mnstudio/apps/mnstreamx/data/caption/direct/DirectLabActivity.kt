@@ -457,4 +457,4 @@ class DirectLabActivity : Activity() {
             "To nie jest prawda. Musimy sprawdzić informacje.", "Jeśli masz czas, porozmawiajmy o tym po pracy."
         )
     }
-}```
+}
