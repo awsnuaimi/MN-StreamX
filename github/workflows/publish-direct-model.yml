@@ -1,0 +1,31 @@
+name: Publish Direct Translation Model
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: mn-streamx-direct-model-v1
+  cancel-in-progress: false
+
+jobs:
+  publish-model:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Verify publishing logic
+        run: python -m unittest discover -s tools/direct_translation -p 'test_publish_model.py' -v
+      - name: Publish only the pinned Phase 5 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/direct_translation/publish_model.py

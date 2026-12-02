@@ -30,6 +30,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import mnstudio.apps.mnstreamx.diagnostics.DiagnosticSharing
+import mnstudio.apps.mnstreamx.BuildConfig
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -47,6 +49,7 @@ class DirectLabActivity : Activity() {
     private lateinit var statusScroll: ScrollView
     private lateinit var cancelButton: Button
     private lateinit var importButton: Button
+    private lateinit var githubButton: Button
     private lateinit var receiveButton: Button
     private lateinit var pickerButton: Button
     private lateinit var externalButton: Button
@@ -127,6 +130,7 @@ class DirectLabActivity : Activity() {
         }
         content.addView(actionScroll, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = dp(12) })
         fun button(label: String, action: () -> Unit): Button = actionButton(label, action).also { actions.addView(it) }
+        githubButton = button("GitHub-Dateien · Modell herunterladen") { browseGitHub() }
         importButton = button("Dateimanager (Downloads / USB)") { browseRoots() }
         localChoices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         actions.addView(localChoices)
@@ -174,8 +178,9 @@ class DirectLabActivity : Activity() {
             if (data.optString("status") == "running") "Vorheriger Test unterbrochen. Letzter Messpunkt: ${data.optString("stage")}. Bericht teilen."
             else summarize(data)
         } ?: if (folder.exists()) "Modell vorhanden. Test starten." else
-            "Noch kein Modell importiert. Dateimanager öffnen oder Modell vom Handy empfangen. Erst danach wird der Test freigeschaltet.")
-        if (folder.exists()) testButton.requestFocus() else importButton.requestFocus()
+            "Noch kein Modell importiert. GitHub-Dateien öffnen, Dateimanager verwenden oder Modell vom Handy empfangen. Erst danach wird der Test freigeschaltet.")
+        if (folder.exists()) testButton.requestFocus() else githubButton.requestFocus()
+        if (intent.getBooleanExtra(EXTRA_GITHUB_FILES, false) && !folder.exists()) browseGitHub()
     }
 
     private fun showStatus(message: String) {
@@ -186,6 +191,7 @@ class DirectLabActivity : Activity() {
     private fun refresh(message: String) {
         showStatus(message)
         val canImport = !busy && !folder.exists()
+        githubButton.isEnabled = canImport
         importButton.isEnabled = canImport
         receiveButton.isEnabled = canImport
         pickerButton.isEnabled = canImport
@@ -246,6 +252,50 @@ class DirectLabActivity : Activity() {
         } else {
             showStatus("Dateizugriff nicht freigegeben. Andere Datei-App oder Handy-Empfang verwenden.")
         }
+    }
+
+    private fun browseGitHub() {
+        if (busy || folder.exists()) return
+        localChoices.removeAllViews()
+        execute("GitHub-Dateien werden gesucht …", isTest = false, timeoutMs = 180_000L) {
+            val models = runBlocking { GitHubModelFiles(BuildConfig.UPDATE_REPOSITORY).available() }
+            main.post {
+                if (!isFinishing && !isDestroyed) {
+                    models.forEach { model ->
+                        choice("PL → AR · Modell herunterladen · ${model.bytes / DirectLabPolicy.MIB} MiB") {
+                            downloadGitHub(model)
+                        }
+                    }
+                    choice("GitHub-Dateien aktualisieren") { browseGitHub() }
+                }
+            }
+            if (models.isEmpty()) "Noch kein Modell veröffentlicht. Einmal den GitHub-Workflow 'Publish Direct Translation Model' starten."
+            else "${models.size} kompatible Modell-Datei gefunden. Mit OK herunterladen und installieren. Kein App-Update."
+        }
+    }
+
+    private fun downloadGitHub(model: GitHubModelAsset) = execute(
+        "GitHub-Download startet …", isTest = false, timeoutMs = 20 * 60_000L
+    ) {
+        val directory = checkNotNull(folder.parentFile)
+        var lastUpdate = 0L
+        val zip = runBlocking {
+            GitHubModelFiles(BuildConfig.UPDATE_REPOSITORY).download(model, directory) { bytes, total ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdate >= 500L || bytes == total) {
+                    lastUpdate = now
+                    main.post {
+                        if (busy && !isFinishing && !isDestroyed) showStatus(
+                            "Download: ${bytes * 100 / total}% · ${bytes / DirectLabPolicy.MIB} / ${total / DirectLabPolicy.MIB} MiB"
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            installModel(zip.inputStream())
+            "Modell verifiziert und installiert. Test starten."
+        } finally { zip.delete() }
     }
 
     private fun browseRoots() {
@@ -587,6 +637,7 @@ class DirectLabActivity : Activity() {
     }
 
     companion object {
+        const val EXTRA_GITHUB_FILES = "direct_lab_github_files"
         private const val PICK_MODEL = 501
         private const val SAVE_REPORT = 502
         private val HOST_OUTPUTS = listOf(

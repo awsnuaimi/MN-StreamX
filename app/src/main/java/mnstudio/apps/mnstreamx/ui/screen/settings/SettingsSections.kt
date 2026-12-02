@@ -76,6 +76,15 @@ internal fun SettingsSection(category: SettingsCategory, labels: SettingsLabels,
         }
         SettingsCategory.UPDATES -> {
             Box(Modifier.focusRequester(first)) { AppUpdateSection() }
+            val context = LocalContext.current
+            val access = LocalParentalSession.current
+            SettingsActionRow(text("ملفات GitHub", "GitHub files", "GitHub-Dateien"),
+                text("تنزيل نماذج الترجمة بشكل مستقل عن تحديث التطبيق", "Download translation models separately from app updates", "Übersetzungsmodelle unabhängig vom App-Update herunterladen"),
+                category = category, modifier = Modifier.testTag("settings-github-files"), focusKey = "settings-github-files") {
+                if (access.state.allows(ParentalSection.SETTINGS)) context.startActivity(
+                    Intent(context, DirectLabActivity::class.java).putExtra(DirectLabActivity.EXTRA_GITHUB_FILES, true))
+                else access.model?.requestPin()
+            }
             Text("MN StreamX · " + BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelMedium)
         }
         SettingsCategory.HELP -> {
