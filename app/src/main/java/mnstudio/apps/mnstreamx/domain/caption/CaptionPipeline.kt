@@ -122,7 +122,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                 // On serial Polish translation routes, a queued batch pays the
                                 // cold model handoff once rather than once per short window.
                                 val batcher = if (polish && source != textTarget &&
-                                    !CaptionWorkingSetPolicy.retain(device.snapshot())) PolishAudioBatcher(feed.windows) else null
+                                    (text.requiresSerialHandoff || !CaptionWorkingSetPolicy.retain(device.snapshot()))) PolishAudioBatcher(feed.windows) else null
                                 status(CaptionStatus.LISTENING)
                                 while (true) {
                                     // Polish keeps queued speech during recovery instead of consuming it
@@ -152,7 +152,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                                     }
                                     // A parked speech engine needs a fresh compute state. Do not let a
                                     // retained Marian decoder overlap that allocation on low-memory TVs.
-                                    val retain = CaptionWorkingSetPolicy.retain(device.snapshot())
+                                    val retain = !text.requiresSerialHandoff && CaptionWorkingSetPolicy.retain(device.snapshot())
                                     if (!retain) text.releaseWorkingMemory()
                                     if (!ramAllowed(voice.memoryStage, text::releaseWorkingMemory)) break
                                     val started = now()

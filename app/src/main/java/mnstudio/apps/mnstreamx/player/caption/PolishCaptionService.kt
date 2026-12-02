@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.*
 import dagger.hilt.android.AndroidEntryPoint
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCheckpoint
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectLiveTranslator
 import kotlinx.coroutines.*
 import mnstudio.apps.mnstreamx.di.CaptionWorker
 import mnstudio.apps.mnstreamx.domain.caption.*
@@ -24,7 +25,9 @@ class PolishCaptionService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val endpoint = Messenger(Handler(Looper.getMainLooper(), ::receive))
     private val pipeline by lazy {
-        CaptionPipeline(scope, worker, models, speech, translators, device, storageCoordinator = storage)
+        CaptionPipeline(scope, worker, models, speech,
+            CaptionTranslatorFactory { DirectLiveTranslator(this, translators.create()) },
+            device, storageCoordinator = storage)
     }
     private var active: Session? = null
 

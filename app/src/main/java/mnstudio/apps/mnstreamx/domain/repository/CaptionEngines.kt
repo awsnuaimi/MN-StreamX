@@ -28,6 +28,7 @@ interface CaptionModels {
     fun memoryStage(source: String, backend: TranslationBackend): String = memoryStage(source)
 }
 interface CaptionTranslator : AutoCloseable {
+    val requiresSerialHandoff: Boolean get() = false
     suspend fun download(target: String, progress: (Int) -> Unit) = Unit
     suspend fun prepare(target: String, progress: (Int) -> Unit)
     suspend fun prepareRoute(source: String, target: String, progress: (Int) -> Unit) = prepare(target, progress)

@@ -28,6 +28,21 @@ class PolishCaptionPerformanceWireTest {
             CaptionDiagnosticJournal.snapshot())
     }
 
+    @Test fun directRouteAndBatchMeasurementsReachHost() {
+        CaptionDiagnosticJournal.record("DIRECT_ROUTE", 0, "route=pl-ar")
+        CaptionDiagnosticJournal.record("DIRECT_BATCH", 4400, "size=3")
+        CaptionDiagnosticJournal.record("DIRECT_MEMORY", 0, "rss_mb=320,available_mb=600")
+        CaptionDiagnosticJournal.record("DIRECT_DEADLINE", 12000, "reason=budget")
+        CaptionDiagnosticJournal.record("DIRECT_BATCH", 1, "size=4")
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(listOf("DIRECT_ROUTE | 0 ms | route=pl-ar",
+            "DIRECT_BATCH | 4400 ms | size=3",
+            "DIRECT_MEMORY | 0 ms | rss_mb=320,available_mb=600",
+            "DIRECT_DEADLINE | 12000 ms | reason=budget"), CaptionDiagnosticJournal.snapshot())
+    }
+
     @Test fun arbitraryTextIsNotImportedIntoHostDiagnostics() {
         val data = Bundle().apply { putStringArrayList("captionPerformance", arrayListOf(
             "CAPTION_SKIP | 0 ms | reason=private_text",

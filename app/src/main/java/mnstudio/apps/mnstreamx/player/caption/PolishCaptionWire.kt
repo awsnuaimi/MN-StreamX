@@ -21,6 +21,10 @@ internal object PolishCaptionWire {
     private var lastMemory = emptyList<String>()
     private var lastPerformance = emptyList<String>()
     private val performancePatterns = mapOf(
+        "DIRECT_ROUTE" to Regex("route=pl-ar"),
+        "DIRECT_BATCH" to Regex("size=[123]"),
+        "DIRECT_MEMORY" to Regex("rss_mb=[0-9]{1,6},available_mb=[0-9]{1,6}"),
+        "DIRECT_DEADLINE" to Regex("reason=budget"),
         "CAPTION_BATCH" to Regex("windows=[0-9]{1,2},dropped=[0-9]{1,2},audio_ms=[0-9]{1,6}"),
         "CAPTION_LATENCY" to Regex("audio_ms=[0-9]{1,6},speech_ms=[0-9]{1,6},text_ms=[0-9]{1,6}"),
         "CAPTION_SKIP" to Regex("reason=(stale_or_oversize|translation_cooldown|speech_empty|unsupported_language|lag|translated_empty|stale_after_decode)"),

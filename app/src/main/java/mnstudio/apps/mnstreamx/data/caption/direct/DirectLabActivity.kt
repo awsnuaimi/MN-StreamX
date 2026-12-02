@@ -32,6 +32,7 @@ import android.widget.TextView
 import mnstudio.apps.mnstreamx.diagnostics.DiagnosticSharing
 import mnstudio.apps.mnstreamx.BuildConfig
 import kotlinx.coroutines.runBlocking
+import mnstudio.apps.mnstreamx.domain.caption.CaptionStorageCoordinator
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,11 +40,12 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.util.concurrent.Executors
 
-/** Opt-in diagnostics in :direct_lab, never used by live playback. No audio or credentials. */
+/** Isolated diagnostics and model maintenance; shares the verified model with live Polish captions. */
 class DirectLabActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val folder by lazy { File(noBackupFilesDir, "direct-lab/phase5-model") }
+    private val modelLock by lazy { CaptionStorageCoordinator(noBackupFilesDir.resolve("caption-models.lock")) }
     private val report by lazy { AtomicFile(File(noBackupFilesDir, "direct-lab/latest.json")) }
     private lateinit var status: TextView
     private lateinit var statusScroll: ScrollView
@@ -142,9 +144,10 @@ class DirectLabActivity : Activity() {
         exportButton = button("Bericht speichern (USB/Dateien)") { exportReport() }
         deleteButton = button("Importiertes Modell löschen") {
             if (!busy) {
-                val removed = !folder.exists() || folder.deleteRecursively()
-                refresh(if (removed) "Modell gelöscht." else "Löschen fehlgeschlagen.")
-                if (removed) importButton.requestFocus()
+                execute("Modell wird gelöscht …", isTest = false) {
+                    check(!folder.exists() || folder.deleteRecursively()) { "Löschen fehlgeschlagen." }
+                    "Modell gelöscht."
+                }
             }
         }
 
@@ -485,7 +488,10 @@ class DirectLabActivity : Activity() {
         cancelButton.requestFocus()
         main.postDelayed(watchdog, timeoutMs)
         worker.execute {
-            val result = try { action() } catch (e: Exception) { "Fehler: ${e.message ?: e.javaClass.simpleName}" }
+            val result = try {
+                check(modelLock.beginMaintenance()) { "Bitte laufende Untertitel beenden und erneut versuchen." }
+                try { action() } finally { modelLock.endMaintenance() }
+            } catch (e: Exception) { "Fehler: ${e.message ?: e.javaClass.simpleName}" }
             main.post {
                 main.removeCallbacks(watchdog)
                 busy = false; testing = false
