@@ -11,12 +11,15 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.AtomicFile
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -54,6 +57,7 @@ class DirectLabActivity : Activity() {
     private lateinit var deleteButton: Button
     private var busy = false
     private var testing = false
+    private var awaitingStorageAccess = false
     private val watchdog = Runnable {
         // Do not wait on a possibly blocked native call. The last atomic checkpoint survives.
         if (busy) terminateWorker()
@@ -198,6 +202,52 @@ class DirectLabActivity : Activity() {
         localChoices.addView(actionButton(label, action))
     }
 
+    private fun storageHint(): String = when {
+        Build.VERSION.SDK_INT < 30 -> "Android 10: Fremde Downloads können gesperrt sein. Handy-Empfang oder andere Datei-App verwenden."
+        Environment.isExternalStorageManager() -> "Dateizugriff erlaubt. Private App-Ordner können weiterhin gesperrt sein."
+        else -> "Dateizugriff fehlt. Optional 'Dateizugriff erlauben' wählen oder Modell vom Handy empfangen."
+    }
+
+    private fun requestStorageAccess() {
+        if (busy) return
+        if (Build.VERSION.SDK_INT < 30) {
+            showStatus(storageHint())
+            return
+        }
+        if (Environment.isExternalStorageManager()) {
+            scanLocal()
+            return
+        }
+        showStatus("Optional: Android-Einstellung 'Zugriff auf alle Dateien' für MN StreamX erlauben, danach zurück. Nur zur Auswahl der Modell-ZIP nötig; Handy-Empfang funktioniert ohne diese Freigabe.")
+        val intents = listOf(
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")),
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        )
+        for (intent in intents) {
+            try {
+                awaitingStorageAccess = true
+                startActivity(intent)
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+                awaitingStorageAccess = false
+            } catch (_: SecurityException) {
+                awaitingStorageAccess = false
+            }
+        }
+        showStatus("Diese TV-Firmware bietet keine Dateizugriffs-Einstellung an. Bitte Modell vom Handy empfangen.")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!awaitingStorageAccess) return
+        awaitingStorageAccess = false
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            scanLocal()
+        } else {
+            showStatus("Dateizugriff nicht freigegeben. Andere Datei-App oder Handy-Empfang verwenden.")
+        }
+    }
+
     private fun browseRoots() {
         if (busy) return
         localChoices.removeAllViews()
@@ -205,12 +255,15 @@ class DirectLabActivity : Activity() {
             val roots = DirectLabFiles.roots(this)
             main.post {
                 if (!isFinishing && !isDestroyed) {
+                    if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        choice("Dateizugriff erlauben (optional)") { requestStorageAccess() }
+                    }
                     roots.forEach { root -> choice(root.label) { browse(root, root.directory) } }
                     choice("Modell automatisch suchen") { scanLocal() }
                     choice("Dateimanager schließen") { closeBrowser() }
                 }
             }
-            "Speicherort mit OK wählen. Android kann den Zugriff auf fremde Downloads sperren. Alternativ: Andere Datei-App oder Handy-Empfang."
+            "Speicherort mit OK wählen.\n\n${storageHint()}"
         }
     }
 
@@ -244,17 +297,23 @@ class DirectLabActivity : Activity() {
                             choice("Nächste Seite →") { browse(root, directory, page.offset + DirectLabFiles.PAGE_SIZE) }
                         }
                     }
+                    if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        choice("Dateizugriff erlauben (optional)") { requestStorageAccess() }
+                    }
                     choice("Dateimanager schließen") { closeBrowser() }
                 }
             }
             val path = directory.path
             when {
-                page == null -> "$path\n\n${result.exceptionOrNull()?.message ?: "Ordner nicht lesbar."}\nAndere Datei-App oder Handy-Empfang verwenden."
-                page.total == 0 -> "$path\n\nKeine lesbaren Ordner oder ZIP-Dateien. Andere Datei-App oder Handy-Empfang verwenden."
-                else -> "$path\n\n${page.offset + 1}–${page.offset + page.entries.size} von ${page.total} Einträgen. Ordner oder ZIP mit OK auswählen."
+                page == null -> "$path\n\n${result.exceptionOrNull()?.message ?: "Ordner nicht lesbar."}\n${storageHint()}"
+                page.total == 0 -> "$path\n\nKeine lesbaren Ordner oder ZIP-Dateien. ${storageHint()}\n${zipHint(page)}"
+                else -> "$path\n\n${page.offset + 1}–${page.offset + page.entries.size} von ${page.total} Einträgen. Ordner oder ZIP mit OK auswählen.\n${zipHint(page)}"
             }
         }
     }
+
+    private fun zipHint(page: DirectLabFiles.Page): String =
+        "ZIP ohne Lesezugriff: ${page.unreadableZips}; ZIP mit ungültiger Größe: ${page.invalidSizeZips}."
 
     private fun scanLocal() {
         if (busy) return
@@ -263,12 +322,15 @@ class DirectLabActivity : Activity() {
             val files = DirectLabFiles.find(this)
             main.post {
                 if (!isFinishing && !isDestroyed) {
+                    if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        choice("Dateizugriff erlauben (optional)") { requestStorageAccess() }
+                    }
                     files.forEach { file -> choice("${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB\n${file.parent}") { importFile(file) } }
                     choice("← Speicherorte") { browseRoots() }
                 }
             }
-            if (files.isEmpty()) "Keine lesbare Modell-ZIP gefunden. Andere Datei-App oder Handy-Empfang verwenden."
-            else "${files.size} Modell-ZIP gefunden. Mit OK Datei auswählen."
+            if (files.isEmpty()) "Keine lesbare ZIP gefunden. ${storageHint()}\nFalls der Browser privat gespeichert hat: Modell vom Handy empfangen."
+            else "${files.size} ZIP-Kandidaten gefunden. Modell mit OK auswählen. Inhalt wird vor Installation geprüft."
         }
     }
 
@@ -322,7 +384,8 @@ class DirectLabActivity : Activity() {
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        if (!external) intent.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
+        // Some TV browsers/providers label ZIPs with incorrect MIME types.
+        // The pinned archive verifier, not the picker MIME, decides acceptance.
         val launch = if (external) Intent.createChooser(intent, "Datei-App auswählen") else intent
         try {
             showStatus(if (external) "Eine kompatible Datei-App und die Modell-ZIP auswählen." else "Modell-ZIP auswählen.")

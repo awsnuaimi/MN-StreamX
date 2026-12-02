@@ -50,4 +50,19 @@ class DirectLabFilesTest {
         assertFalse(DirectLabFiles.matches(renamed))
         assertTrue(DirectLabFiles.isZip(renamed))
     }
+    @Test fun renamedModelAppearsAfterExactName() = withRoot { root ->
+        val renamed = root.resolve("downloaded.zip").apply { writeText("zip") }
+        val exact = root.resolve("MN-StreamX-Direct-PL-AR-Model.zip").apply { writeText("zip") }
+        val empty = root.resolve("empty.zip").apply { createNewFile() }
+        assertEquals(listOf(exact, renamed), DirectLabFiles.rankCandidates(listOf(renamed, empty, exact, renamed)))
+    }
+
+    @Test fun invalidZipSizeIsReportedSeparately() = withRoot { root ->
+        root.resolve("empty.zip").createNewFile()
+        root.resolve("valid.ZIP").writeText("zip")
+        val page = DirectLabFiles.page(root, root)
+        assertEquals(1, page.invalidSizeZips)
+        assertEquals(0, page.unreadableZips)
+        assertEquals(1, page.total)
+    }
 }
