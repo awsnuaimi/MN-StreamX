@@ -14,6 +14,12 @@ object CaptionPresentation {
         if (positionUs != Long.MIN_VALUE && positionUs < cue.startUs) return ""
         return cue.text
     }
+    /** Pick the latest due cue. A future cue must not hide an earlier readable one. */
+    fun visibleSequence(cues: List<CaptionCue>, positionUs: Long, nowMillis: Long): String =
+        cues.asReversed().firstNotNullOfOrNull { cue ->
+            visible(cue, positionUs, nowMillis).takeIf { it.isNotBlank() }
+        }.orEmpty()
+
     fun tooOld(window: AudioWindow, positionUs: Long,
         maxLagMillis: Long = DEFAULT_WINDOW_LAG_MS): Boolean = positionUs != Long.MIN_VALUE &&
         positionUs - (window.startUs + window.durationMillis * 1000) > maxLagMillis * 1000

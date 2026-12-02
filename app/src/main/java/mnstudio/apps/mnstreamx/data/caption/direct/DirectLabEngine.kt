@@ -65,7 +65,8 @@ internal class DirectLabEngine(private val folder: File,
         }
     }
 
-    fun translate(texts: List<String>, delivered: (Int, String, Long) -> Unit) {
+    fun translate(texts: List<String>, onRejected: ((Int, String) -> Unit)? = null,
+        delivered: (Int, String, Long) -> Unit) {
         require(texts.size in 1..DirectLabPolicy.MAX_GROUP)
         val began = System.nanoTime()
         val states = ArrayList<State>()
@@ -88,10 +89,16 @@ internal class DirectLabEngine(private val folder: File,
                 }
             }
             fun finish(index: Int, state: State) {
-                check(state.ended) { "Decoder token limit without EOS" }
+                if (!state.ended) {
+                    if (onRejected == null) error("Decoder token limit without EOS")
+                    onRejected(index, "no_eos")
+                    return
+                }
                 val translated = codec.decode(state.history)
-                check(translated.any { it.isLetter() && Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }) {
-                    "No Arabic output"
+                if (!translated.any { it.isLetter() && Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }) {
+                    if (onRejected == null) error("No Arabic output")
+                    onRejected(index, "no_arabic")
+                    return
                 }
                 delivered(index, translated, (System.nanoTime() - began) / 1_000_000L)
             }

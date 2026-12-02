@@ -9,5 +9,6 @@ internal object CaptionAudioBuffer {
 
     fun latest(): Channel<AudioWindow> = Channel(1, BufferOverflow.DROP_OLDEST)
 
-    fun polish(): Channel<AudioWindow> = Channel(POLISH_CAPACITY, BufferOverflow.DROP_OLDEST)
+    fun polish(onUndelivered: ((AudioWindow) -> Unit)? = null): Channel<AudioWindow> =
+        Channel(POLISH_CAPACITY, BufferOverflow.DROP_OLDEST, onUndeliveredElement = onUndelivered)
 }

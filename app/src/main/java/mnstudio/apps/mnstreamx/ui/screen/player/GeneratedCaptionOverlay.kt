@@ -23,9 +23,12 @@ internal fun GeneratedCaptionOverlay(model: CaptionViewModel, input: CaptionAudi
     if (settings.mode != CaptionMode.GENERATED) return
     val state by model.generated.collectAsStateWithLifecycle()
     var visible by remember { mutableStateOf("") }
-    LaunchedEffect(state.cue, input) {
+    LaunchedEffect(state.cue, state.cueSequence, input) {
         while (true) {
-            visible = CaptionPresentation.visible(state.cue, input?.positionUs ?: Long.MIN_VALUE, System.nanoTime() / 1000000)
+            val position = input?.positionUs ?: Long.MIN_VALUE
+            val now = System.nanoTime() / 1000000
+            visible = if (state.cueSequence.isEmpty()) CaptionPresentation.visible(state.cue, position, now)
+                else CaptionPresentation.visibleSequence(state.cueSequence, position, now)
             delay(150)
         }
     }

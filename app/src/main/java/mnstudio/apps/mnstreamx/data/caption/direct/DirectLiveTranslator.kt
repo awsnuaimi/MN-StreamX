@@ -25,6 +25,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
     private var verified = false
     private var direct = false
     override val requiresSerialHandoff: Boolean get() = direct
+    override val supportsWindowBatching: Boolean get() = direct
 
     override suspend fun prepare(target: String, progress: (Int) -> Unit) = prepareRoute("en", target, progress)
 
@@ -69,8 +70,11 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             CaptionStage.TRANSLATION, CaptionResourcePolicy.ceilingMb(info.threshold.coerceAtLeast(0)), info.lowMemory))
     }
 
-    override suspend fun translate(text: String): String {
-        if (!direct) return fallback.translate(text)
+    override suspend fun translate(text: String): String = translateBatch(listOf(text)).single()
+
+    override suspend fun translateBatch(texts: List<String>): List<String> {
+        require(texts.size in 1..3)
+        if (!direct) return texts.map { fallback.translate(it) }
         val coroutine = currentCoroutineContext()
         val started = SystemClock.elapsedRealtime()
         var previous = ""
@@ -89,35 +93,53 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
                 guard(memory(), extra)
             }
         }
-        val chunks = DirectLivePolicy.chunks(text)
-        if (chunks.isEmpty()) return ""
+        val chunks = texts.flatMapIndexed { index, text ->
+            // Reject only the malformed utterance, not the whole live session.
+            val parts = try { DirectLivePolicy.chunks(text) }
+            catch (_: IllegalArgumentException) {
+                CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=input_limit")
+                emptyList()
+            }
+            parts.map { index to it }
+        }
+        if (chunks.isEmpty()) return List(texts.size) { "" }
         checkpoint("admission", 256)
         checkpoint("tokenizer", 64)
-        val results = ArrayList<String>(chunks.size)
+        val results = List(texts.size) { ArrayList<String>() }
         DirectLabEngine(folder, ::checkpoint).use { engine ->
             var offset = 0
             while (offset < chunks.size) {
                 checkpoint("group-start", 0)
                 val available = memory()
                 val size = DirectLivePolicy.groupSize(chunks.size - offset, available.info.availMem, available.rss)
-                val batch = chunks.subList(offset, offset + size)
+                val batch = chunks.subList(offset, offset + size).map { it.second }
                 val output = arrayOfNulls<String>(size)
                 val begin = SystemClock.elapsedRealtime()
-                engine.translate(batch) { index, value, _ ->
+                engine.translate(batch, onRejected = { index, reason ->
+                    check(index in output.indices && output[index] == null)
+                    output[index] = ""
+                    CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
+                }) { index, value, _ ->
                     check(index in output.indices && output[index] == null)
                     output[index] = value
                 }
                 checkpoint("group-done", 0)
-                results.addAll(output.map { checkNotNull(it) })
+                output.forEachIndexed { index, value ->
+                    results[chunks[offset + index].first].add(checkNotNull(value))
+                }
                 offset += size
                 CaptionDiagnosticJournal.record("DIRECT_BATCH", SystemClock.elapsedRealtime() - begin, "size=$size")
             }
         }
         checkpoint("finished", 0)
-        check(results.size == chunks.size)
-        val translated = results.joinToString(" ")
-        check(translated.length <= 2000) { "Direct caption exceeds output limit" }
-        return translated
+        return results.map { parts ->
+            // Do not cache a partially rejected utterance as a complete translation.
+            val translated = if (parts.any { it.isBlank() }) "" else parts.joinToString(" ")
+            if (translated.length > 2000) {
+                CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=output_limit")
+                ""
+            } else translated
+        }
     }
 
     override fun releaseWorkingMemory() = fallback.releaseWorkingMemory()

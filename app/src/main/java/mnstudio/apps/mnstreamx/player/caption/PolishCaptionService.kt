@@ -32,7 +32,8 @@ class PolishCaptionService : Service() {
     private var active: Session? = null
 
     private inner class Session(val id: Int, val client: Messenger) : CaptionAudioInput {
-        val frames = CaptionAudioBuffer.polish()
+        private val dropped = java.util.concurrent.atomic.AtomicInteger()
+        val frames = CaptionAudioBuffer.polish { dropped.incrementAndGet() }
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
         var observer: Job? = null
         var memoryStop: CaptionProgress? = null
@@ -44,12 +45,17 @@ class PolishCaptionService : Service() {
             reply(PolishCaptionWire.READY)
             return CaptionFeed(frames) { frames.close() }
         }
+        fun flushAudioDrops() {
+            val count = dropped.getAndSet(0)
+            if (count > 0) CaptionDiagnosticJournal.record("DIRECT_AUDIO_DROP", 0, "count=$count")
+        }
         fun acknowledge() {
             val now = SystemClock.elapsedRealtime()
             // Piggyback on existing ACKs: even when every cue expires, the host
             // receives bounded diagnostics without additional Binder messages.
             if (lastPerformanceAt == Long.MIN_VALUE || now - lastPerformanceAt >= 4000L) {
                 lastPerformanceAt = now
+                flushAudioDrops()
                 reply(PolishCaptionWire.ACK, PolishCaptionWire.performance())
             } else reply(PolishCaptionWire.ACK)
         }
@@ -86,6 +92,7 @@ class PolishCaptionService : Service() {
                 running.join()
                 if (active === session) {
                     val result = session.memoryStop?.let { CaptionPipelineState(it) } ?: pipeline.uiState.value
+                    session.flushAudioDrops()
                     session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(result))
                     stopSession()
                 }

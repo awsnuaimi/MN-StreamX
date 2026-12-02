@@ -43,6 +43,20 @@ class PolishCaptionPerformanceWireTest {
             "DIRECT_DEADLINE | 12000 ms | reason=budget"), CaptionDiagnosticJournal.snapshot())
     }
 
+    @Test fun terminalFailureAndRejectReasonsAreForwardedWithoutMessages() {
+        CaptionDiagnosticJournal.record("CAPTION_FAILURE", 0, "type=IllegalStateException")
+        CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=no_eos")
+        CaptionDiagnosticJournal.record("DIRECT_SCHEDULE", 0, "windows=3,audio_ms=6000,dropped=0")
+        CaptionDiagnosticJournal.record("DIRECT_CUES", 0, "ready=2,stale=1,overflow=0")
+        CaptionDiagnosticJournal.record("DIRECT_AUDIO_DROP", 0, "count=4")
+        CaptionDiagnosticJournal.record("CAPTION_FAILURE", 0, "type=private_text")
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(5, CaptionDiagnosticJournal.snapshot().size)
+        assertTrue(CaptionDiagnosticJournal.snapshot().first().endsWith("type=IllegalStateException"))
+    }
+
     @Test fun arbitraryTextIsNotImportedIntoHostDiagnostics() {
         val data = Bundle().apply { putStringArrayList("captionPerformance", arrayListOf(
             "CAPTION_SKIP | 0 ms | reason=private_text",

@@ -10,7 +10,8 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeoutException
 
 class CaptionPipelineState(val progress: CaptionProgress = CaptionProgress(), val cue: CaptionCue? = null,
-    val processingMillis: Long? = null, val timing: CaptionTiming? = null) : java.io.Serializable
+    val processingMillis: Long? = null, val timing: CaptionTiming? = null,
+    val cueSequence: List<CaptionCue> = emptyList()) : java.io.Serializable
 
 /** Serial inference, bounded waiting audio and latency, and generation-checked publication. */
 class CaptionPipeline(private val scope: CoroutineScope, private val worker: CoroutineDispatcher,
@@ -118,6 +119,13 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                             input.limitWindow(recovery.windowMillis)
                             val audioFeed = if (polish) input.openBuffered() else input.open()
                             audioFeed.use { feed ->
+                                if (polish && text.supportsWindowBatching) {
+                                    DirectSpeechScheduler(now).run(feed.windows, input, voice, text, device,
+                                        active = { generation == token }, publish = { next ->
+                                            if (generation == token) state.value = next
+                                        })
+                                    return@use
+                                }
                                 var throughput = CaptionThroughput()
                                 // On serial Polish translation routes, a queued batch pays the
                                 // cold model handoff once rather than once per short window.

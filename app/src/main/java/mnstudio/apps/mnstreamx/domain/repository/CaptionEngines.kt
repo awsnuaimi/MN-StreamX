@@ -29,6 +29,9 @@ interface CaptionModels {
 }
 interface CaptionTranslator : AutoCloseable {
     val requiresSerialHandoff: Boolean get() = false
+    /** Independent utterances, with output order identical to input order. */
+    val supportsWindowBatching: Boolean get() = false
+    suspend fun translateBatch(texts: List<String>): List<String> = texts.map { translate(it) }
     suspend fun download(target: String, progress: (Int) -> Unit) = Unit
     suspend fun prepare(target: String, progress: (Int) -> Unit)
     suspend fun prepareRoute(source: String, target: String, progress: (Int) -> Unit) = prepare(target, progress)
