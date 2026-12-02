@@ -4,6 +4,11 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -13,7 +18,11 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.AtomicFile
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -32,6 +41,8 @@ class DirectLabActivity : Activity() {
     private val folder by lazy { File(noBackupFilesDir, "direct-lab/phase5-model") }
     private val report by lazy { AtomicFile(File(noBackupFilesDir, "direct-lab/latest.json")) }
     private lateinit var status: TextView
+    private lateinit var statusScroll: ScrollView
+    private lateinit var cancelButton: Button
     private lateinit var importButton: Button
     private lateinit var receiveButton: Button
     private lateinit var pickerButton: Button
@@ -47,45 +58,127 @@ class DirectLabActivity : Activity() {
         if (busy) terminateWorker()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun actionButton(label: String, action: () -> Unit): Button = Button(this).apply {
+        text = label
+        setAllCaps(false)
+        textSize = 16f
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        minimumHeight = dp(48)
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        isFocusable = true
+        isClickable = true
+        backgroundTintList = null
+        fun surface(fill: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(8).toFloat()
+            setStroke(dp(2), stroke)
+        }
+        background = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), surface(0xff192332.toInt(), 0xff263449.toInt()))
+            addState(intArrayOf(android.R.attr.state_pressed), surface(0xff164e76.toInt(), 0xff93c5fd.toInt()))
+            addState(intArrayOf(android.R.attr.state_focused), surface(0xff25476a.toInt(), 0xff60a5fa.toInt()))
+            addState(intArrayOf(), surface(0xff263449.toInt(), 0xff37465a.toInt()))
+        }
+        setTextColor(ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(0xff9caabd.toInt(), Color.WHITE)
+        ))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
+        setOnClickListener { action() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply {
+        val backgroundColor = 0xff101827.toInt()
+        // The application theme uses a branded launch drawable on older TVs.
+        // This screen must always paint an opaque, readable content surface.
+        window.setBackgroundDrawable(ColorDrawable(backgroundColor))
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 24)
+            setBackgroundColor(backgroundColor)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
         }
-        layout.addView(TextView(this).apply { text = "Direktübersetzung testen · PL → AR"; textSize = 24f })
-        layout.addView(TextView(this).apply {
-            text = "Experimentell. Keine Wiedergabe oder Vosk während des Tests. " +
-                "Bitte nur das Modell-ZIP aus dem erfolgreichen Phase-5-Labor importieren."
-            textSize = 16f
+        root.addView(TextView(this).apply {
+            text = "Direktübersetzung testen · PL → AR"
+            textSize = 22f
+            setTextColor(Color.WHITE)
         })
-        fun button(label: String, action: () -> Unit): Button = Button(this).apply {
-            text = label; isFocusable = true; setOnClickListener { action() }; layout.addView(this)
+        root.addView(TextView(this).apply {
+            text = "Experimentell · Nur das Modell-ZIP aus Phase 5 verwenden. Keine Wiedergabe während des Tests."
+            textSize = 14f
+            setTextColor(0xffcbd5e1.toInt())
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        val content = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        // The action list may scroll, but the status panel and cancel action must not scroll with it.
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val actionScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(actions, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        content.addView(actionScroll, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = dp(12) })
+        fun button(label: String, action: () -> Unit): Button = actionButton(label, action).also { actions.addView(it) }
         importButton = button("Modell-ZIP suchen (Downloads / USB)") { scanLocal() }
         localChoices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        layout.addView(localChoices)
+        actions.addView(localChoices)
         receiveButton = button("Modell vom Handy empfangen (WLAN / LAN)") { receiveModel() }
         pickerButton = button("System-Dateiauswahl (optional)") { pickModel() }
         testButton = button("Test starten · 12 Sätze einzeln + in Dreiergruppen") { startTest() }
         shareButton = button("Bericht teilen") { shareReport() }
         exportButton = button("Bericht speichern (USB/Dateien)") { exportReport() }
         deleteButton = button("Importiertes Modell löschen") {
-            if (!busy) { val removed = !folder.exists() || folder.deleteRecursively(); refresh(if (removed) "Modell gelöscht." else "Löschen fehlgeschlagen.") }
+            if (!busy) {
+                val removed = !folder.exists() || folder.deleteRecursively()
+                refresh(if (removed) "Modell gelöscht." else "Löschen fehlgeschlagen.")
+                if (removed) importButton.requestFocus()
+            }
         }
-        button("Zurück / Test abbrechen") { if (busy) terminateWorker() else finish() }
-        status = TextView(this).apply { textSize = 16f; isFocusable = false }
-        layout.addView(status)
-        setContentView(ScrollView(this).apply { addView(layout) })
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xff1a2638.toInt())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        content.addView(panel, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        panel.addView(TextView(this).apply {
+            text = "Status / Anleitung"
+            textSize = 18f
+            setTextColor(0xff93c5fd.toInt())
+            setPadding(0, 0, 0, dp(8))
+        })
+        status = TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isFocusable = false
+        }
+        statusScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isFocusable = true
+            addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        panel.addView(statusScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        cancelButton = actionButton("Zurück / Test abbrechen") { if (busy) terminateWorker() else finish() }
+        root.addView(cancelButton)
+        setContentView(root)
         refresh(readReport()?.let { data ->
             if (data.optString("status") == "running") "Vorheriger Test unterbrochen. Letzter Messpunkt: ${data.optString("stage")}. Bericht teilen."
             else summarize(data)
-        } ?: "Noch kein Testbericht.")
+        } ?: if (folder.exists()) "Modell vorhanden. Test starten." else
+            "Noch kein Modell importiert. ZIP suchen oder Modell vom Handy empfangen. Erst danach wird der Test freigeschaltet.")
         if (folder.exists()) testButton.requestFocus() else importButton.requestFocus()
     }
 
-    private fun refresh(message: String) {
+    private fun showStatus(message: String) {
         status.text = message
+        statusScroll.scrollTo(0, 0)
+    }
+
+    private fun refresh(message: String) {
+        showStatus(message)
         val canImport = !busy && !folder.exists()
         importButton.isEnabled = canImport
         receiveButton.isEnabled = canImport
@@ -105,11 +198,9 @@ class DirectLabActivity : Activity() {
             main.post {
                 if (!isFinishing && !isDestroyed) {
                     files.forEach { file ->
-                        localChoices.addView(Button(this).apply {
-                            text = "${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB\n${file.parent}"
-                            isFocusable = true
-                            setOnClickListener { importFile(file) }
-                        })
+                        localChoices.addView(actionButton(
+                            "${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB\n${file.parent}"
+                        ) { importFile(file) })
                     }
                 }
             }
@@ -140,8 +231,9 @@ class DirectLabActivity : Activity() {
         val address = checkNotNull(lanAddress()) { "TV mit einem privaten WLAN/LAN verbinden." }
         DirectLabTransfer.receive(address, ready = { url ->
             main.post {
-                if (!isFinishing && !isDestroyed) status.text = "Am Handy im selben vertrauenswürdigen WLAN öffnen:\n$url\nZIP auswählen und senden. Empfang endet nach Import oder Abbruch. Nicht im Gastnetz verwenden."
-                status.requestRectangleOnScreen(android.graphics.Rect(0, 0, status.width, status.height), true)
+                if (!isFinishing && !isDestroyed) showStatus(
+                    "Am Handy im selben vertrauenswürdigen WLAN öffnen:\n\n$url\n\nZIP auswählen und senden. Empfang endet nach Import oder Abbruch. Nicht im Gastnetz verwenden."
+                )
             }
         }, install = { body -> installModel(body, body::finish) })
         "Modell verifiziert. Test kann gestartet werden."
@@ -154,10 +246,10 @@ class DirectLabActivity : Activity() {
             if (now - lastUpdate >= 500L) {
                 lastUpdate = now
                 val amount = bytes / DirectLabPolicy.MIB
-                main.post { if (busy && !isFinishing && !isDestroyed) status.text = "Import: $amount MiB extrahiert …" }
+                main.post { if (busy && !isFinishing && !isDestroyed) showStatus("Import: $amount MiB extrahiert …") }
             }
         }, beforeCommit = {
-            main.post { if (busy && !isFinishing && !isDestroyed) status.text = "SHA-256 wird geprüft …" }
+            main.post { if (busy && !isFinishing && !isDestroyed) showStatus("SHA-256 wird geprüft …") }
             beforeCommit()
         })
     }
@@ -192,6 +284,7 @@ class DirectLabActivity : Activity() {
     private fun execute(message: String, isTest: Boolean, timeoutMs: Long = DirectLabPolicy.TIMEOUT_MS, action: () -> String) {
         if (busy) return
         busy = true; testing = isTest; refresh(message)
+        cancelButton.requestFocus()
         main.postDelayed(watchdog, timeoutMs)
         worker.execute {
             val result = try { action() } catch (e: Exception) { "Fehler: ${e.message ?: e.javaClass.simpleName}" }
@@ -250,7 +343,7 @@ class DirectLabActivity : Activity() {
             }
             if (changed && stage.startsWith("load:")) {
                 val progress = "$stage · ${peak / 1024} MiB · ${samples.length()}/24"
-                main.post { if (testing && !isFinishing) status.text = progress }
+                main.post { if (testing && !isFinishing) showStatus(progress) }
             }
         }
         try {
@@ -364,4 +457,4 @@ class DirectLabActivity : Activity() {
             "To nie jest prawda. Musimy sprawdzić informacje.", "Jeśli masz czas, porozmawiajmy o tym po pracy."
         )
     }
-}
+}```
