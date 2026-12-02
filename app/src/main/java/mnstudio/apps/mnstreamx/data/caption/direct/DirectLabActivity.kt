@@ -46,6 +46,7 @@ class DirectLabActivity : Activity() {
     private lateinit var importButton: Button
     private lateinit var receiveButton: Button
     private lateinit var pickerButton: Button
+    private lateinit var externalButton: Button
     private lateinit var localChoices: LinearLayout
     private lateinit var testButton: Button
     private lateinit var shareButton: Button
@@ -122,10 +123,11 @@ class DirectLabActivity : Activity() {
         }
         content.addView(actionScroll, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = dp(12) })
         fun button(label: String, action: () -> Unit): Button = actionButton(label, action).also { actions.addView(it) }
-        importButton = button("Modell-ZIP suchen (Downloads / USB)") { scanLocal() }
+        importButton = button("Dateimanager (Downloads / USB)") { browseRoots() }
         localChoices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         actions.addView(localChoices)
         receiveButton = button("Modell vom Handy empfangen (WLAN / LAN)") { receiveModel() }
+        externalButton = button("Andere Datei-App öffnen") { pickModel(external = true) }
         pickerButton = button("System-Dateiauswahl (optional)") { pickModel() }
         testButton = button("Test starten · 12 Sätze einzeln + in Dreiergruppen") { startTest() }
         shareButton = button("Bericht teilen") { shareReport() }
@@ -168,7 +170,7 @@ class DirectLabActivity : Activity() {
             if (data.optString("status") == "running") "Vorheriger Test unterbrochen. Letzter Messpunkt: ${data.optString("stage")}. Bericht teilen."
             else summarize(data)
         } ?: if (folder.exists()) "Modell vorhanden. Test starten." else
-            "Noch kein Modell importiert. ZIP suchen oder Modell vom Handy empfangen. Erst danach wird der Test freigeschaltet.")
+            "Noch kein Modell importiert. Dateimanager öffnen oder Modell vom Handy empfangen. Erst danach wird der Test freigeschaltet.")
         if (folder.exists()) testButton.requestFocus() else importButton.requestFocus()
     }
 
@@ -183,6 +185,7 @@ class DirectLabActivity : Activity() {
         importButton.isEnabled = canImport
         receiveButton.isEnabled = canImport
         pickerButton.isEnabled = canImport
+        externalButton.isEnabled = canImport
         for (i in 0 until localChoices.childCount) localChoices.getChildAt(i).isEnabled = canImport
         if (folder.exists()) localChoices.removeAllViews()
         testButton.isEnabled = !busy && folder.exists()
@@ -191,20 +194,80 @@ class DirectLabActivity : Activity() {
         exportButton.isEnabled = shareButton.isEnabled
     }
 
+    private fun choice(label: String, action: () -> Unit) {
+        localChoices.addView(actionButton(label, action))
+    }
+
+    private fun browseRoots() {
+        if (busy) return
+        localChoices.removeAllViews()
+        execute("Speicherorte werden ermittelt …", isTest = false) {
+            val roots = DirectLabFiles.roots(this)
+            main.post {
+                if (!isFinishing && !isDestroyed) {
+                    roots.forEach { root -> choice(root.label) { browse(root, root.directory) } }
+                    choice("Modell automatisch suchen") { scanLocal() }
+                    choice("Dateimanager schließen") { closeBrowser() }
+                }
+            }
+            "Speicherort mit OK wählen. Android kann den Zugriff auf fremde Downloads sperren. Alternativ: Andere Datei-App oder Handy-Empfang."
+        }
+    }
+
+    private fun closeBrowser() {
+        localChoices.removeAllViews()
+        importButton.requestFocus()
+        showStatus("Dateimanager geschlossen. Andere Datei-App oder Handy-Empfang verfügbar.")
+    }
+
+    private fun browse(root: DirectLabFiles.Root, directory: File, offset: Int = 0) {
+        if (busy) return
+        localChoices.removeAllViews()
+        execute("Ordner wird geöffnet …", isTest = false) {
+            val result = runCatching { DirectLabFiles.page(root.directory, directory, offset) }
+            val page = result.getOrNull()
+            main.post {
+                if (!isFinishing && !isDestroyed) {
+                    val parent = directory.parentFile
+                    if (directory != root.directory && parent != null && DirectLabFiles.contains(root.directory, parent)) {
+                        choice("← Übergeordneter Ordner") { browse(root, parent) }
+                    } else choice("← Speicherorte") { browseRoots() }
+                    if (page != null) {
+                        page.entries.forEach { file ->
+                            if (file.isDirectory) choice("Ordner: ${file.name}") { browse(root, file) }
+                            else choice("ZIP: ${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB") {
+                                importFile(file)
+                            }
+                        }
+                        if (page.offset > 0) choice("← Vorherige Seite") { browse(root, directory, page.offset - DirectLabFiles.PAGE_SIZE) }
+                        if (page.offset + page.entries.size < page.total) {
+                            choice("Nächste Seite →") { browse(root, directory, page.offset + DirectLabFiles.PAGE_SIZE) }
+                        }
+                    }
+                    choice("Dateimanager schließen") { closeBrowser() }
+                }
+            }
+            val path = directory.path
+            when {
+                page == null -> "$path\n\n${result.exceptionOrNull()?.message ?: "Ordner nicht lesbar."}\nAndere Datei-App oder Handy-Empfang verwenden."
+                page.total == 0 -> "$path\n\nKeine lesbaren Ordner oder ZIP-Dateien. Andere Datei-App oder Handy-Empfang verwenden."
+                else -> "$path\n\n${page.offset + 1}–${page.offset + page.entries.size} von ${page.total} Einträgen. Ordner oder ZIP mit OK auswählen."
+            }
+        }
+    }
+
     private fun scanLocal() {
+        if (busy) return
         localChoices.removeAllViews()
         execute("Lesbare Downloads und USB-Speicher werden gesucht …", isTest = false) {
             val files = DirectLabFiles.find(this)
             main.post {
                 if (!isFinishing && !isDestroyed) {
-                    files.forEach { file ->
-                        localChoices.addView(actionButton(
-                            "${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB\n${file.parent}"
-                        ) { importFile(file) })
-                    }
+                    files.forEach { file -> choice("${file.name} · ${file.length() / DirectLabPolicy.MIB} MiB\n${file.parent}") { importFile(file) } }
+                    choice("← Speicherorte") { browseRoots() }
                 }
             }
-            if (files.isEmpty()) "Keine lesbare Modell-ZIP gefunden. Android kann fremde Downloads sperren. Bitte Modell vom Handy empfangen auswählen."
+            if (files.isEmpty()) "Keine lesbare Modell-ZIP gefunden. Andere Datei-App oder Handy-Empfang verwenden."
             else "${files.size} Modell-ZIP gefunden. Mit OK Datei auswählen."
         }
     }
@@ -254,18 +317,36 @@ class DirectLabActivity : Activity() {
         })
     }
 
-    private fun pickModel() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
-        try { startActivityForResult(intent, PICK_MODEL) }
-        catch (_: android.content.ActivityNotFoundException) { refresh("Kein Dateiauswahldienst vorhanden. Modellimport auf diesem TV nicht möglich.") }
+    private fun pickModel(external: Boolean = false) {
+        val intent = Intent(if (external) Intent.ACTION_GET_CONTENT else Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (!external) intent.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
+        val launch = if (external) Intent.createChooser(intent, "Datei-App auswählen") else intent
+        try {
+            showStatus(if (external) "Eine kompatible Datei-App und die Modell-ZIP auswählen." else "Modell-ZIP auswählen.")
+            startActivityForResult(launch, PICK_MODEL)
+        } catch (_: android.content.ActivityNotFoundException) {
+            refresh("Keine kompatible Datei-App vorhanden. Bitte Handy-Empfang verwenden.")
+        } catch (e: SecurityException) {
+            refresh("Dateiauswahl nicht erlaubt. Bitte Handy-Empfang verwenden.")
+        }
     }
 
     @Deprecated("Activity result is local to this isolated diagnostic screen")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK || busy) return
-        val uri = data?.data ?: return
+        if (busy) return
+        if (resultCode != RESULT_OK) {
+            if (requestCode == PICK_MODEL) refresh("Dateiauswahl abgebrochen. Dateimanager oder Handy-Empfang verfügbar.")
+            return
+        }
+        val uri = data?.data ?: data?.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+        if (uri == null) {
+            if (requestCode == PICK_MODEL) refresh("Datei-App hat keine Datei zurückgegeben. Bitte eine andere Datei-App oder Handy-Empfang verwenden.")
+            return
+        }
         if (requestCode == SAVE_REPORT) {
             execute("Bericht wird gespeichert …", isTest = false) {
                 val bytes = report.readFully()
@@ -275,6 +356,10 @@ class DirectLabActivity : Activity() {
             return
         }
         if (requestCode != PICK_MODEL) return
+        if (uri.scheme != "content" && uri.scheme != "file") {
+            refresh("Nicht unterstützter Dateilink. Bitte eine lokale ZIP auswählen.")
+            return
+        }
         execute("Modell wird geprüft und importiert …", isTest = false) {
             installModel(checkNotNull(contentResolver.openInputStream(uri)))
             "Modell verifiziert. Test kann gestartet werden."
