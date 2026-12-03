@@ -223,6 +223,7 @@ internal class PolishCaptionClient(
             remote = peer
             try {
                 binder.linkToDeath(death, 0)
+                PolishCaptionWire.resetPerformance()
                 PolishCaptionWire.send(peer, PolishCaptionWire.START, id, local, Bundle().apply {
                     putString("target", target); putString("crashToken", crashToken)
                 })

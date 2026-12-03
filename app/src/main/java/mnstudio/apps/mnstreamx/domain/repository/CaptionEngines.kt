@@ -18,6 +18,12 @@ interface SpeechEngine : AutoCloseable {
     fun cancel()
     override fun close()
 }
+/** Optional streaming support; only the direct Polish route calls this API. */
+interface GroupedSpeechEngine {
+    suspend fun transcribeGroup(windows: List<mnstudio.apps.mnstreamx.domain.caption.AudioWindow>,
+        beforeWindow: () -> Unit): List<TimedSpeech>
+}
+data class TimedSpeech(val text: String, val startUs: Long, val endUs: Long)
 fun interface SpeechEngineFactory { suspend fun open(model: File): SpeechEngine }
 interface CaptionModels {
     suspend fun prepare(progress: (Int) -> Unit): File

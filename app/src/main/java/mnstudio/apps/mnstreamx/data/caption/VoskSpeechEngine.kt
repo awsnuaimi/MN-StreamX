@@ -6,12 +6,14 @@ import kotlinx.coroutines.ensureActive
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.SpeechText
 import mnstudio.apps.mnstreamx.domain.repository.SpeechEngine
+import mnstudio.apps.mnstreamx.domain.repository.GroupedSpeechEngine
+import mnstudio.apps.mnstreamx.domain.repository.TimedSpeech
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-internal class VoskSpeechEngine(private val folder: File, private val modelLanguage: String) : SpeechEngine {
+internal class VoskSpeechEngine(private val folder: File, private val modelLanguage: String) : SpeechEngine, GroupedSpeechEngine {
     private val cancelled = AtomicBoolean(false)
     private var model: Model? = null
     private var recognizer: Recognizer? = null
@@ -47,7 +49,11 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
         val voice = load()
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
         CaptionNativeCheckpoint.mark("VOSK_DECODE")
-        val result = decoder.decode(samples, modelLanguage, object : VoskWindowRecognizer {
+        val result = decoder.decode(samples, modelLanguage, adapter(voice))
+        currentCoroutineContext().ensureActive(); check(!cancelled.get()); decoded = true
+        return result
+    }
+    private fun adapter(voice: Recognizer) = object : VoskWindowRecognizer {
             private fun text(json: String) = JSONObject(json).optString("text")
             override fun reset() { check(!cancelled.get()); voice.reset() }
             override fun accept(samples: ShortArray): String? {
@@ -55,7 +61,16 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
                 return if (voice.acceptWaveForm(samples, samples.size)) text(voice.result) else null
             }
             override fun finish(): String { check(!cancelled.get()); return text(voice.finalResult) }
-        })
+        }
+    override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+        require(modelLanguage == "pl")
+        currentCoroutineContext().ensureActive(); check(!cancelled.get())
+        beforeWindow() // admit cold allocation before loading
+        val voice = load()
+        CaptionNativeCheckpoint.mark("VOSK_DECODE")
+        val result = decoder.decodeGroup(windows, adapter(voice)) {
+            beforeWindow(); check(!cancelled.get())
+        }
         currentCoroutineContext().ensureActive(); check(!cancelled.get()); decoded = true
         return result
     }

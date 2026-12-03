@@ -34,7 +34,6 @@ internal class DirectSpeechWindows(private val source: ReceiveChannel<AudioWindo
  * Only the verified direct PL-AR route opts in. Other routes keep their old pipeline.
  */
 internal class DirectSpeechScheduler(private val now: () -> Long) {
-    private data class Recognized(val window: AudioWindow, val speech: SpeechText)
 
     suspend fun run(windows: ReceiveChannel<AudioWindow>, input: CaptionAudioInput,
         voice: SpeechEngine, text: CaptionTranslator, device: CaptionDevice,
@@ -43,6 +42,27 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         val continuity = CaptionTranslationContinuity(now)
         val cache = CaptionTranslationCache()
         var timeline = emptyList<CaptionCue>()
+        val latency = DirectLatencyPolicy()
+        var groups = 0L
+        var audioMs = 0L
+        var readyTotal = 0L
+        var staleTotal = 0L
+        var rejectedTotal = 0L
+        var preDropped = 0L
+        var completed = 0L
+        var wallMs = 0L
+        var speechMs = 0L
+        var textMs = 0L
+        var overflowTotal = 0L
+        fun totals() {
+            CaptionDiagnosticJournal.record("DIRECT_TOTAL", 0,
+                "groups=$groups,audio_ms=$audioMs,ready=$readyTotal,stale=$staleTotal")
+            CaptionDiagnosticJournal.record("DIRECT_LOSS_TOTAL", 0,
+                "pre=$preDropped,rejected=$rejectedTotal,overflow=$overflowTotal")
+            CaptionDiagnosticJournal.record("DIRECT_TIMING_TOTAL", 0,
+                "n=$completed,wall_ms=$wallMs,speech_ms=$speechMs,text_ms=$textMs")
+        }
+        totals()
         fun state(status: CaptionStatus, timing: CaptionTiming? = null) {
             if (active()) publish(CaptionPipelineState(CaptionProgress(status), timeline.firstOrNull(),
                 timing?.totalMillis, timing, ArrayList(timeline)))
@@ -51,8 +71,8 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
             val check = device.assess(stage)
             if (!check.allowed) throw CaptionMemoryException(check)
         }
-        fun stale(window: AudioWindow) = CaptionPresentation.tooOld(window, input.positionUs,
-            CaptionPresentation.MAX_WINDOW_LAG_MS)
+        fun end(window: AudioWindow) = window.startUs + window.samples.size * 1_000_000L / 16000
+        fun stale(item: TimedSpeech) = latency.expired(item.endUs, input.positionUs)
         input.limitWindow(2000)
         state(CaptionStatus.LISTENING)
         while (active()) {
@@ -64,27 +84,45 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 state(CaptionStatus.UNAVAILABLE)
                 return
             }
-            val usable = group.filter { it.samples.size in 16_000..80_000 && !stale(it) }
+            val eligible = group.filter { it.samples.size in 16_000..80_000 }
+            val usable = eligible.filter { latency.admit(end(it), input.positionUs) }
             val dropped = group.count { it.samples.isNotEmpty() } - usable.size
+            val predictedDrops = eligible.size - usable.size
+            preDropped += dropped
+            groups++
+            if (predictedDrops > 0) CaptionDiagnosticJournal.record("DIRECT_PREDICT_DROP", 0, "count=$predictedDrops")
+            CaptionDiagnosticJournal.record("DIRECT_LATENCY_POLICY", 0,
+                "predict_ms=${latency.predictionMillis},lag_ms=${latency.maxLagMillis}")
+            totals()
             CaptionDiagnosticJournal.record("DIRECT_SCHEDULE", 0,
                 "windows=${group.size},audio_ms=${usable.sumOf { it.durationMillis }},dropped=$dropped")
             if (usable.isEmpty()) continue
             val started = now()
-            val recognized = ArrayList<Recognized>()
+            val recognized = ArrayList<TimedSpeech>()
             try {
                 text.releaseWorkingMemory()
-                for (window in usable) {
-                    currentCoroutineContext().ensureActive()
-                    if (!active()) return
-                    if (stale(window)) {
-                        CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_or_oversize")
-                        continue
+                if (voice is GroupedSpeechEngine) {
+                    val segments = voice.transcribeGroup(usable) {
+                        if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
+                        checkMemory(voice.memoryStage)
                     }
-                    checkMemory(voice.memoryStage)
-                    val result = voice.transcribe(window.samples, "pl", false)
-                    if (!result.languageOnly && result.language == "pl" && CaptionTextQuality.usable(result.text)) {
-                        recognized.add(Recognized(window, result))
-                    } else CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
+                    audioMs += usable.sumOf { it.durationMillis }
+                    recognized.addAll(segments.filter { CaptionTextQuality.usable(it.text) })
+                    rejectedTotal += segments.size - recognized.size
+                    if (segments.isEmpty()) CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
+                } else {
+                    for (window in usable) {
+                        currentCoroutineContext().ensureActive()
+                        if (!active()) return
+                        checkMemory(voice.memoryStage)
+                        val result = voice.transcribe(window.samples, "pl", false)
+                        audioMs += window.durationMillis
+                        if (!result.languageOnly && result.language == "pl" && CaptionTextQuality.usable(result.text)) {
+                            val begin = window.startUs + result.startMillis.coerceIn(0, window.durationMillis) * 1000
+                            val finish = window.startUs + result.endMillis.coerceIn(0, window.durationMillis) * 1000
+                            recognized.add(TimedSpeech(result.text, begin, maxOf(begin, finish)))
+                        } else CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
+                    }
                 }
             } catch (error: CaptionDeadlineException) {
                 if (error.stage != CaptionStage.SPEECH) throw error
@@ -98,24 +136,31 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
             currentCoroutineContext().ensureActive()
             if (!active()) return
             val speechEnded = now()
-            val fresh = recognized.filterNot { stale(it.window) }
+            val fresh = recognized.filterNot {
+                val reserve = if (cache.get(it.text) == null) latency.translationPredictionMillis else 0L
+                latency.expired(it.endUs, input.positionUs, reserve)
+            }
             val staleBefore = recognized.size - fresh.size
             repeat(staleBefore) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_or_oversize") }
-            if (fresh.isEmpty()) continue
+            if (fresh.isEmpty()) {
+                staleTotal += staleBefore
+                totals()
+                continue
+            }
             val output = MutableList(fresh.size) { "" }
             val missing = fresh.indices.filter { index ->
-                val cached = cache.get(fresh[index].speech.text)
+                val cached = cache.get(fresh[index].text)
                 if (cached != null) output[index] = cached
                 cached == null
             }
             val translationStarted = now()
             try {
                 if (missing.isNotEmpty()) {
-                    val translated = text.translateBatch(missing.map { fresh[it].speech.text })
+                    val translated = text.translateBatch(missing.map { fresh[it].text })
                     check(translated.size == missing.size) { "Invalid direct output count" }
                     missing.forEachIndexed { index, slot ->
                         output[slot] = translated[index]
-                        if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].speech.text, output[slot])
+                        if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].text, output[slot])
                     }
                 }
                 continuity.success()
@@ -135,26 +180,34 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 (translationStarted - speechEnded).coerceAtLeast(0), (finished - started).coerceAtLeast(0))
             CaptionDiagnosticJournal.record("CAPTION_LATENCY", timing.totalMillis,
                 "audio_ms=${timing.audioMillis},speech_ms=${timing.speechMillis},text_ms=${timing.translationMillis}")
+            completed++
+            wallMs += timing.totalMillis
+            speechMs += timing.speechMillis
+            textMs += timing.translationMillis
             var staleCount = staleBefore
             val cues = fresh.mapIndexedNotNull { index, item ->
-                if (stale(item.window)) {
+                if (stale(item)) {
                     staleCount++
                     CaptionDiagnosticJournal.record("CAPTION_SKIP", timing.totalMillis, "reason=stale_after_decode")
                     return@mapIndexedNotNull null
                 }
                 if (!CaptionTextQuality.usable(output[index])) {
+                    rejectedTotal++
                     CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translated_empty")
                     return@mapIndexedNotNull null
                 }
-                val begin = item.window.startUs + item.speech.startMillis.coerceIn(0, item.window.durationMillis) * 1000
-                val end = item.window.startUs + item.speech.endMillis.coerceIn(0, item.window.durationMillis) * 1000
-                CaptionCue(output[index].trim(), begin, maxOf(begin, end), finished)
+                CaptionCue(output[index].trim(), item.startUs, item.endUs, finished)
             }
             val scheduled = DirectCueTimeline.append(timeline, cues, finished)
             timeline = scheduled.cues
+            readyTotal += cues.size - scheduled.overflow
+            staleTotal += staleCount
+            overflowTotal += scheduled.overflow
+            totals()
             CaptionDiagnosticJournal.record("DIRECT_CUES", 0,
                 "ready=${cues.size},stale=$staleCount,overflow=${scheduled.overflow}")
             if (cues.isNotEmpty()) state(CaptionStatus.LISTENING, timing)
+            latency.observe(timing.totalMillis, timing.translationMillis)
         }
     }
 }

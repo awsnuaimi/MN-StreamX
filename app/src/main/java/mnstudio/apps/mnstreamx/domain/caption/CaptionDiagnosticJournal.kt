@@ -4,14 +4,20 @@ import java.util.ArrayDeque
 
 /** Bounded, content-free measurements for offline caption troubleshooting. */
 object CaptionDiagnosticJournal {
-    private const val LIMIT = 48
+    private const val LIMIT = 96
+    private val totals = linkedMapOf<String, String>()
+    private val totalStages = setOf("DIRECT_TOTAL", "DIRECT_LOSS_TOTAL", "DIRECT_AUDIO_TOTAL", "DIRECT_TIMING_TOTAL")
     private val entries = ArrayDeque<String>()
     @Synchronized fun record(stage: String, elapsedMs: Long, detail: String = "") {
         if (!stage.matches(Regex("[A-Z_]{2,32}"))) return
         val suffix = if (detail.matches(Regex("[a-zA-Z0-9_=, -]{0,64}"))) detail else ""
+        val line = "$stage | ${elapsedMs.coerceIn(0, 600_000)} ms" + if (suffix.isEmpty()) "" else " | $suffix"
+        if (stage in totalStages) { totals[stage] = line; return }
         if (entries.size == LIMIT) entries.removeFirst()
-        entries.addLast("$stage | ${elapsedMs.coerceIn(0, 600_000)} ms" + if (suffix.isEmpty()) "" else " | $suffix")
+        entries.addLast(line)
     }
-    @Synchronized fun snapshot(): List<String> = entries.toList()
-    @Synchronized fun clear() = entries.clear()
+    @Synchronized fun snapshot(): List<String> = entries.toList() + totals.values
+    @Synchronized fun summaries(): List<String> = totals.values.toList()
+    @Synchronized fun clearDirectTotals() = totals.clear()
+    @Synchronized fun clear() { entries.clear(); totals.clear() }
 }

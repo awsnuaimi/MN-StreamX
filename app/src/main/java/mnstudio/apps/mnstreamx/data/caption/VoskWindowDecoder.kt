@@ -4,6 +4,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
 import mnstudio.apps.mnstreamx.domain.caption.CaptionPcm16
+import mnstudio.apps.mnstreamx.domain.caption.AudioWindow
+import mnstudio.apps.mnstreamx.domain.repository.TimedSpeech
 import mnstudio.apps.mnstreamx.domain.model.SpeechText
 
 internal interface VoskWindowRecognizer {
@@ -16,6 +18,69 @@ internal interface VoskWindowRecognizer {
 internal class VoskWindowDecoder(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
+    /** Keep recognizer context across contiguous windows. Endpoint results are
+     * bucketed by input window (at most three outputs), not forcibly finalized.
+     * Times are approximate PCM boundary times, not word alignment. */
+    suspend fun decodeGroup(windows: List<AudioWindow>, voice: VoskWindowRecognizer,
+        beforeWindow: () -> Unit): List<TimedSpeech> {
+        require(windows.size in 1..3 && windows.sumOf { it.samples.size } <= 96000)
+        require(windows.all { it.samples.isNotEmpty() })
+        val context = currentCoroutineContext()
+        val started = now()
+        val output = ArrayList<TimedSpeech>()
+        var segmentStart = windows.first().startUs
+        var previousEnd = segmentStart
+        var slot = -1
+        var outputSlot = -2
+        var resets = 0
+        fun emit(text: String, endUs: Long) {
+            if (text.isNotBlank()) {
+                val end = maxOf(segmentStart, endUs)
+                if (outputSlot == slot) {
+                    val previous = output.removeAt(output.lastIndex)
+                    output.add(previous.copy(text = previous.text + " " + text.trim(), endUs = end))
+                } else {
+                    output.add(TimedSpeech(text.trim(), segmentStart, end))
+                    outputSlot = slot
+                }
+            }
+            segmentStart = endUs
+        }
+        for (window in windows) {
+            context.ensureActive()
+            beforeWindow()
+            // Never join across dropped audio, a seek or a discontinuity.
+            if (slot < 0 || kotlin.math.abs(window.startUs - previousEnd) > 100_000L) {
+                if (slot >= 0) {
+                    context.ensureActive()
+                    emit(voice.finish(), previousEnd)
+                }
+                voice.reset()
+                resets++
+                segmentStart = window.startUs
+            }
+            slot++
+            val windowStarted = now()
+            var offset = 0
+            while (offset < window.samples.size) {
+                context.ensureActive()
+                val count = minOf(1600, window.samples.size - offset)
+                val part = voice.accept(CaptionPcm16.shorts(window.samples, offset, count))
+                offset += count
+                if (part != null) emit(part, window.startUs + offset * 1_000_000L / 16000)
+            }
+            previousEnd = window.startUs + window.samples.size * 1_000_000L / 16000
+            CaptionDiagnosticJournal.record("VOSK_WINDOW", (now() - windowStarted).coerceAtLeast(0),
+                "audio_ms=${window.durationMillis},accepted_ms=${window.durationMillis},partial=false")
+        }
+        context.ensureActive()
+        emit(voice.finish(), previousEnd)
+        context.ensureActive()
+        CaptionDiagnosticJournal.record("DIRECT_STREAM", (now() - started).coerceAtLeast(0),
+            "windows=${windows.size},resets=$resets,segments=${output.size}")
+        return output
+    }
+
     suspend fun decode(samples: FloatArray, language: String, voice: VoskWindowRecognizer): SpeechText {
         require(samples.size <= 96000)
         val context = currentCoroutineContext()

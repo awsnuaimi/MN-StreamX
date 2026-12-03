@@ -57,6 +57,23 @@ class PolishCaptionPerformanceWireTest {
         assertTrue(CaptionDiagnosticJournal.snapshot().first().endsWith("type=IllegalStateException"))
     }
 
+    @Test fun cumulativeMeasurementsAreIndependentOfRecentEventsAndRejectText() {
+        CaptionDiagnosticJournal.record("DIRECT_TOTAL", 0, "groups=4,audio_ms=24000,ready=3,stale=2")
+        CaptionDiagnosticJournal.record("DIRECT_AUDIO_TOTAL", 0, "count=17")
+        CaptionDiagnosticJournal.record("DIRECT_TIMING_TOTAL", 0, "n=4,wall_ms=60000,speech_ms=40000,text_ms=20000")
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        val rows = data.getStringArrayList("captionTotals")!!
+        rows.add("DIRECT_LOSS_TOTAL | 0 ms | private_text")
+        PolishCaptionWire.readPerformance(data)
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(3, CaptionDiagnosticJournal.summaries().size)
+        assertTrue(CaptionDiagnosticJournal.summaries().any { it.endsWith("count=17") })
+        assertTrue(CaptionDiagnosticJournal.summaries().none { it.contains("private_text") })
+        PolishCaptionWire.resetPerformance()
+        assertTrue(CaptionDiagnosticJournal.summaries().isEmpty())
+    }
+
     @Test fun arbitraryTextIsNotImportedIntoHostDiagnostics() {
         val data = Bundle().apply { putStringArrayList("captionPerformance", arrayListOf(
             "CAPTION_SKIP | 0 ms | reason=private_text",

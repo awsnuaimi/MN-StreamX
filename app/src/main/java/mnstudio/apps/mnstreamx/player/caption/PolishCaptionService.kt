@@ -32,6 +32,7 @@ class PolishCaptionService : Service() {
     private var active: Session? = null
 
     private inner class Session(val id: Int, val client: Messenger) : CaptionAudioInput {
+        private var totalDropped = 0L
         private val dropped = java.util.concurrent.atomic.AtomicInteger()
         val frames = CaptionAudioBuffer.polish { dropped.incrementAndGet() }
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
@@ -48,6 +49,8 @@ class PolishCaptionService : Service() {
         fun flushAudioDrops() {
             val count = dropped.getAndSet(0)
             if (count > 0) CaptionDiagnosticJournal.record("DIRECT_AUDIO_DROP", 0, "count=$count")
+            totalDropped += count
+            CaptionDiagnosticJournal.record("DIRECT_AUDIO_TOTAL", 0, "count=$totalDropped")
         }
         fun acknowledge() {
             val now = SystemClock.elapsedRealtime()
@@ -81,6 +84,7 @@ class PolishCaptionService : Service() {
             val session = Session(message.arg1, sender)
             try { sender.binder.linkToDeath(session.death, 0) } catch (_: RemoteException) { return true }
             active = session
+            CaptionDiagnosticJournal.clearDirectTotals()
             CaptionNativeCheckpoint.configure(this, message.data.getString("crashToken"))
             val settings = CaptionSettings(mode = CaptionMode.GENERATED, source = "pl", target = target,
                 translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)

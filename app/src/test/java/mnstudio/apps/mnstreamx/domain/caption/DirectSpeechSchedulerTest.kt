@@ -1,0 +1,183 @@
+package mnstudio.apps.mnstreamx.domain.caption
+
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mnstudio.apps.mnstreamx.domain.model.*
+import mnstudio.apps.mnstreamx.domain.repository.*
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.ObjectInputStream
+import java.io.ObjectOutputStream
+
+class DirectSpeechSchedulerTest {
+    private fun window(start: Long, millis: Int = 2000) = AudioWindow(FloatArray(millis * 16), start)
+
+    @Test fun noWaitForFutureAudio() = runBlocking {
+        val channel = Channel<AudioWindow>(6)
+        val first = window(0)
+        channel.send(first)
+        check(withTimeout(1000) { DirectSpeechWindows(channel).next() } == listOf(first))
+        channel.cancel()
+    }
+
+    @Test fun independentWindowsKeepOrderAndAreBounded() = runBlocking {
+        val channel = Channel<AudioWindow>(6)
+        val values = (0..3).map { window(it * 2_000_000L) }
+        values.forEach { channel.send(it) }
+        channel.close()
+        val groups = DirectSpeechWindows(channel)
+        check(groups.next() == values.take(3))
+        check(groups.next() == values.drop(3))
+        check(groups.next() == null)
+    }
+
+    @Test fun oversizedCombinedGroupKeepsPendingWindow() = runBlocking {
+        val channel = Channel<AudioWindow>(6)
+        val a = window(0, 4000)
+        val b = window(4_000_000, 4000)
+        channel.send(a); channel.send(b); channel.close()
+        val groups = DirectSpeechWindows(channel)
+        check(groups.next() == listOf(a))
+        check(groups.next() == listOf(b))
+        check(groups.next() == null)
+    }
+
+    @Test fun timelineMakesEveryScheduledCueReadableInOrder() {
+        val cues = (0..2).map { CaptionCue("cue$it", 0, 0, 1000) }
+        val timeline = DirectCueTimeline.append(emptyList(), cues, 1000)
+        check(timeline.overflow == 0)
+        check(CaptionPresentation.visibleSequence(timeline.cues, 0, 1000) == "cue0")
+        check(CaptionPresentation.visibleSequence(timeline.cues, 0, 3500) == "cue1")
+        check(CaptionPresentation.visibleSequence(timeline.cues, 0, 6000) == "cue2")
+        check(CaptionPresentation.visibleSequence(timeline.cues, 0, 12501).isEmpty())
+    }
+
+    @Test fun timelineIsBoundedAndReportsOverflow() {
+        val cues = (0..2).map { CaptionCue("cue$it", 0, 0, 1000) }
+        val first = DirectCueTimeline.append(emptyList(), cues, 1000)
+        val second = DirectCueTimeline.append(first.cues, cues, 1000)
+        val third = DirectCueTimeline.append(second.cues, cues, 1000)
+        check(third.cues.size == 6)
+        check(third.overflow == 3)
+    }
+
+    @Test fun timelineSurvivesProcessSerialization() {
+        val cue = CaptionCue("tekst", 0, 0, 1000)
+        val state = CaptionPipelineState(cue = cue, cueSequence = arrayListOf(cue))
+        val bytes = ByteArrayOutputStream()
+        ObjectOutputStream(bytes).use { it.writeObject(state) }
+        val restored = ObjectInputStream(ByteArrayInputStream(bytes.toByteArray())).use {
+            it.readObject() as CaptionPipelineState
+        }
+        check(restored.cueSequence == listOf(cue))
+    }
+
+    @Test fun schedulerReleasesSpeechBeforeTextAndKeepsOtherOutputs() = runBlocking {
+        val channel = Channel<AudioWindow>(6)
+        repeat(3) { channel.send(window(it * 2_000_000L)) }
+        channel.close()
+        val events = mutableListOf<String>()
+        val states = mutableListOf<CaptionPipelineState>()
+        var speechCount = 0
+        var warm = false
+        val voice = object : SpeechEngine {
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
+                if (!warm) { warm = true; events.add("load") }
+                return SpeechText("pl", "word${++speechCount}", 0, 2000)
+            }
+            override fun releaseWorkingMemory() { if (warm) { warm = false; events.add("release") } }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val translator = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String = error("expected batch")
+            override suspend fun translateBatch(texts: List<String>): List<String> {
+                check(!warm)
+                check(texts == listOf("word1", "word2", "word3"))
+                events.add("batch")
+                return listOf("أولاً", "", "ثالثاً")
+            }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 6_000_000L
+            override fun open() = error("feed already open")
+        }
+        DirectSpeechScheduler { 1000L }.run(channel, input, voice, translator,
+            CaptionDevice { true }, { true }, states::add)
+        check(events == listOf("load", "release", "batch"))
+        val published = states.first { it.cueSequence.isNotEmpty() }
+        check(published.cueSequence.map { it.text } == listOf("أولاً", "ثالثاً"))
+        check(published.cueSequence.map { it.startUs } == listOf(0L, 4_000_000L))
+    }
+
+    @Test fun schedulerUsesStreamingGroupAndReleasesBeforeTranslation() = runBlocking {
+        val channel = Channel<AudioWindow>(3)
+        repeat(3) { channel.send(window(it * 2_000_000L)) }
+        channel.close()
+        var held = false
+        var groups = 0
+        val states = mutableListOf<CaptionPipelineState>()
+        val voice = object : SpeechEngine, GroupedSpeechEngine {
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("not streaming")
+            override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+                check(windows.size == 3)
+                windows.forEach { beforeWindow() }
+                groups++
+                held = true
+                return listOf(TimedSpeech("pierwsze", 0, 3_000_000), TimedSpeech("drugie", 3_000_000, 6_000_000))
+            }
+            override fun releaseWorkingMemory() { held = false }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val text = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String = error("not batched")
+            override suspend fun translateBatch(texts: List<String>): List<String> {
+                check(!held && texts == listOf("pierwsze", "drugie"))
+                return listOf("أولاً", "ثانياً")
+            }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 6_000_000L
+            override fun open() = error("feed already open")
+        }
+        DirectSpeechScheduler { 1000L }.run(channel, input, voice, text, CaptionDevice { true }, { true }, states::add)
+        check(groups == 1)
+        check(states.first { it.cueSequence.isNotEmpty() }.cueSequence.map { it.endUs } == listOf(3_000_000L, 6_000_000L))
+    }
+
+    @Test fun memoryRejectionPreventsTextInference() = runBlocking {
+        val channel = Channel<AudioWindow>(1)
+        channel.send(window(0)); channel.close()
+        var released = false
+        val voice = object : SpeechEngine {
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("memory guard bypassed")
+            override fun releaseWorkingMemory() { released = true }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val translator = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String = error("memory guard bypassed")
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 2_000_000L
+            override fun open() = error("feed already open")
+        }
+        try {
+            DirectSpeechScheduler { 1000L }.run(channel, input, voice, translator,
+                CaptionDevice { false }, { true }, {})
+            error("expected memory rejection")
+        } catch (_: CaptionMemoryException) { check(released) }
+    }
+}

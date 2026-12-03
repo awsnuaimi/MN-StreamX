@@ -25,6 +25,9 @@ internal object PolishCaptionWire {
         "DIRECT_REJECT" to Regex("reason=(input_limit|output_limit|no_eos|no_arabic)"),
         "DIRECT_SCHEDULE" to Regex("windows=[123],audio_ms=[0-9]{1,6},dropped=[0-9]{1,2}"),
         "DIRECT_CUES" to Regex("ready=[0-9]{1,2},stale=[0-9]{1,2},overflow=[0-9]{1,2}"),
+        "DIRECT_STREAM" to Regex("windows=[123],resets=[123],segments=[0-3]"),
+        "DIRECT_LATENCY_POLICY" to Regex("predict_ms=[0-9]{1,6},lag_ms=[0-9]{1,6}"),
+        "DIRECT_PREDICT_DROP" to Regex("count=[123]"),
         "DIRECT_AUDIO_DROP" to Regex("count=[0-9]{1,9}"),
         "DIRECT_ROUTE" to Regex("route=pl-ar"),
         "DIRECT_BATCH" to Regex("size=[123]"),
@@ -34,6 +37,13 @@ internal object PolishCaptionWire {
         "CAPTION_LATENCY" to Regex("audio_ms=[0-9]{1,6},speech_ms=[0-9]{1,6},text_ms=[0-9]{1,6}"),
         "CAPTION_SKIP" to Regex("reason=(stale_or_oversize|translation_cooldown|speech_empty|unsupported_language|lag|translated_empty|stale_after_decode)"),
         "VOSK_WINDOW" to Regex("audio_ms=[0-9]{1,6},accepted_ms=[0-9]{1,6},partial=(true|false)")
+    )
+
+    private val summaryPatterns = mapOf(
+        "DIRECT_TOTAL" to Regex("groups=[0-9]{1,9},audio_ms=[0-9]{1,12},ready=[0-9]{1,9},stale=[0-9]{1,9}"),
+        "DIRECT_LOSS_TOTAL" to Regex("pre=[0-9]{1,9},rejected=[0-9]{1,9},overflow=[0-9]{1,9}"),
+        "DIRECT_AUDIO_TOTAL" to Regex("count=[0-9]{1,12}"),
+        "DIRECT_TIMING_TOTAL" to Regex("n=[0-9]{1,9},wall_ms=[0-9]{1,12},speech_ms=[0-9]{1,12},text_ms=[0-9]{1,12}")
     )
 
     private fun performanceLine(line: String): Triple<String, Long, String>? {
@@ -48,9 +58,17 @@ internal object PolishCaptionWire {
     fun performance() = Bundle().apply {
         val lines = CaptionDiagnosticJournal.snapshot().filter { performanceLine(it) != null }.takeLast(8)
         putStringArrayList("captionPerformance", ArrayList(lines))
+        putStringArrayList("captionTotals", ArrayList(CaptionDiagnosticJournal.summaries()))
     }
 
     @Synchronized fun readPerformance(data: Bundle) {
+        data.getStringArrayList("captionTotals")?.takeLast(4).orEmpty().forEach { line ->
+            if (line.length <= 120) {
+                val parts = line.split(" | ", limit = 3)
+                if (parts.size == 3 && parts[1] == "0 ms" && summaryPatterns[parts[0]]?.matches(parts[2]) == true)
+                    CaptionDiagnosticJournal.record(parts[0], 0, parts[2])
+            }
+        }
         val lines = data.getStringArrayList("captionPerformance")?.takeLast(8).orEmpty()
             .filter { performanceLine(it) != null }
         if (lines.isEmpty() || lines == lastPerformance) return
@@ -63,6 +81,12 @@ internal object PolishCaptionWire {
             }
         }
         lastPerformance = lines
+    }
+
+    @Synchronized fun resetPerformance() {
+        lastPerformance = emptyList()
+        lastMemory = emptyList()
+        CaptionDiagnosticJournal.clearDirectTotals()
     }
 
     fun send(to: Messenger, type: Int, id: Int, from: Messenger? = null, data: Bundle = Bundle()) {
