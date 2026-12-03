@@ -46,4 +46,4 @@ class DirectGroupMeasurementsTest {
         check(accounting.snapshot() == CaptionAudioAccounting.Snapshot(3, 6000, 3, 6000))
         check(accounting.discardSnapshot() == CaptionAudioAccounting.Discard(1000, 3000, 2000))
     }
-}
+}.
