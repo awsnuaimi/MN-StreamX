@@ -19,17 +19,24 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     private var recognizer: Recognizer? = null
     private var decoded = false
     private val decoder = VoskWindowDecoder()
+    private fun clock() = System.nanoTime() / 1_000_000L
+    private inline fun <T> measured(stage: String, block: () -> T): T {
+        val start = clock()
+        try { return block() } finally {
+            CaptionDiagnosticJournal.record("VOSK_PROFILE", clock() - start, "stage=$stage")
+        }
+    }
     init { load() }
     private fun load(): Recognizer {
         recognizer?.let { return it }
         if (model == null) CaptionNativeCheckpoint.mark("VOSK_MODEL")
-        val candidate = model ?: Model(folder.absolutePath).also {
+        val candidate = model ?: measured("LOAD") { Model(folder.absolutePath) }.also {
             model = it
             recordMemory("MODEL")
         }
         CaptionNativeCheckpoint.mark("VOSK_RECOGNIZER")
         try {
-            return Recognizer(candidate, 16000f).also {
+            return measured("RECOGNIZER") { Recognizer(candidate, 16000f) }.also {
                 recognizer = it
                 recordMemory("RECOGNIZER")
             }
@@ -78,13 +85,13 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     override fun releaseWorkingMemory() {
         CaptionNativeCheckpoint.mark("VOSK_RELEASE")
         val previous = recognizer; recognizer = null; decoded = false
-        try { previous?.close() } finally {
+        try { if (previous != null) measured("CLOSE_RECOGNIZER") { previous.close() } } finally {
             val previousModel = model; model = null
-            try { previousModel?.close() } finally {
+            try { if (previousModel != null) measured("CLOSE_MODEL") { previousModel.close() } } finally {
                 // Close releases the objects. Purge also returns allocator-held
                 // pages before the pipeline assesses the next inference stage.
                 if (previous != null || previousModel != null) {
-                    NativeWhisper().trimMemory()
+                    measured("TRIM") { NativeWhisper().trimMemory() }
                     recordMemory("RELEASED")
                 }
             }

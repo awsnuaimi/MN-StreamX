@@ -83,4 +83,19 @@ class PolishCaptionPerformanceWireTest {
         assertEquals(listOf("CAPTION_SKIP | 9999 ms | reason=stale_after_decode"),
             CaptionDiagnosticJournal.snapshot())
     }
+    @Test fun phaseTenCoverageAndProfilesReachHost() {
+        PolishCaptionWire.resetPerformance()
+        CaptionDiagnosticJournal.record("DIRECT_SCHEDULE", 0, "windows=6,audio_ms=12000,dropped=1")
+        CaptionDiagnosticJournal.record("DIRECT_STREAM", 8000, "windows=6,resets=1,segments=5")
+        CaptionDiagnosticJournal.record("DIRECT_GROUP_POLICY", 0, "target=6,predict_ms=21000")
+        CaptionDiagnosticJournal.record("VOSK_PROFILE", 2100, "stage=LOAD")
+        CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", 850, "stage=OPEN")
+        CaptionDiagnosticJournal.record("DIRECT_INPUT_TOTAL", 0, "received=15,received_ms=30000,drop_ms=6000")
+        CaptionDiagnosticJournal.record("DIRECT_COVERAGE_TOTAL", 0, "timed_ms=12000,pre_drop_ms=2000")
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(7, CaptionDiagnosticJournal.snapshot().size)
+        assertEquals(2, CaptionDiagnosticJournal.summaries().size)
+    }
 }

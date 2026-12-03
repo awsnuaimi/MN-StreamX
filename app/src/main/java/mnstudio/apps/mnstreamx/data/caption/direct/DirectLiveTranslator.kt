@@ -106,7 +106,9 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
         checkpoint("admission", 256)
         checkpoint("tokenizer", 64)
         val results = List(texts.size) { ArrayList<String>() }
+        val tokenizerStarted = SystemClock.elapsedRealtime()
         DirectLabEngine(folder, ::checkpoint).use { engine ->
+            CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
             var offset = 0
             while (offset < chunks.size) {
                 checkpoint("group-start", 0)

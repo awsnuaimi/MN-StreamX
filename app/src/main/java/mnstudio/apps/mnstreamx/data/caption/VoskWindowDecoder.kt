@@ -5,6 +5,7 @@ import kotlinx.coroutines.ensureActive
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
 import mnstudio.apps.mnstreamx.domain.caption.CaptionPcm16
 import mnstudio.apps.mnstreamx.domain.caption.AudioWindow
+import mnstudio.apps.mnstreamx.domain.caption.DirectGroupPolicy
 import mnstudio.apps.mnstreamx.domain.repository.TimedSpeech
 import mnstudio.apps.mnstreamx.domain.model.SpeechText
 
@@ -19,11 +20,11 @@ internal class VoskWindowDecoder(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     /** Keep recognizer context across contiguous windows. Endpoint results are
-     * bucketed by input window (at most three outputs), not forcibly finalized.
+     * bucketed by input window (at most six outputs), not forcibly finalized.
      * Times are approximate PCM boundary times, not word alignment. */
     suspend fun decodeGroup(windows: List<AudioWindow>, voice: VoskWindowRecognizer,
         beforeWindow: () -> Unit): List<TimedSpeech> {
-        require(windows.size in 1..3 && windows.sumOf { it.samples.size } <= 96000)
+        require(windows.size in 1..DirectGroupPolicy.MAX_WINDOWS && windows.sumOf { it.samples.size } <= DirectGroupPolicy.MAX_SAMPLES)
         require(windows.all { it.samples.isNotEmpty() })
         val context = currentCoroutineContext()
         val started = now()

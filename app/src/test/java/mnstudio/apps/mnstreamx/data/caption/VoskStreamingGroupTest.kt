@@ -38,4 +38,10 @@ class VoskStreamingGroupTest {
         VoskWindowDecoder().decodeGroup(listOf(window(0), window(2_000_000)), fake) { admissions++ }
         check(admissions == 2)
     }
+    @Test fun twelveSecondsKeepOneRecognizerContext() = runBlocking {
+        val fake = Fake()
+        val result = VoskWindowDecoder().decodeGroup((0..5).map { window(it * 2_000_000L) }, fake) {}
+        check(fake.samples == 192000 && fake.resets == 1 && fake.finishes == 1)
+        check(result.last().endUs == 12_000_000L)
+    }
 }

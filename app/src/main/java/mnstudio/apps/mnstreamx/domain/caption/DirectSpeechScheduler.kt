@@ -12,14 +12,15 @@ import mnstudio.apps.mnstreamx.domain.repository.*
 internal class DirectSpeechWindows(private val source: ReceiveChannel<AudioWindow>) {
     private var pending: AudioWindow? = null
 
-    suspend fun next(): List<AudioWindow>? {
+    suspend fun next(maxWindows: Int = 3): List<AudioWindow>? {
+        require(maxWindows in 1..DirectGroupPolicy.MAX_WINDOWS)
         val first = pending ?: source.receiveCatching().getOrNull() ?: return null
         pending = null
         val result = mutableListOf(first)
         var samples = first.samples.size.toLong()
-        while (result.size < 3) {
+        while (result.size < maxWindows) {
             val next = source.tryReceive().getOrNull() ?: break
-            if (samples + next.samples.size > 96_000L) {
+            if (samples + next.samples.size > maxWindows * 32_000L) {
                 pending = next
                 break
             }
@@ -43,6 +44,9 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         val cache = CaptionTranslationCache()
         var timeline = emptyList<CaptionCue>()
         val latency = DirectLatencyPolicy()
+        val groupPolicy = DirectGroupPolicy()
+        var timedAudioMs = 0L
+        var preDroppedMs = 0L
         var groups = 0L
         var audioMs = 0L
         var readyTotal = 0L
@@ -61,6 +65,8 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 "pre=$preDropped,rejected=$rejectedTotal,overflow=$overflowTotal")
             CaptionDiagnosticJournal.record("DIRECT_TIMING_TOTAL", 0,
                 "n=$completed,wall_ms=$wallMs,speech_ms=$speechMs,text_ms=$textMs")
+            CaptionDiagnosticJournal.record("DIRECT_COVERAGE_TOTAL", 0,
+                "timed_ms=$timedAudioMs,pre_drop_ms=$preDroppedMs")
         }
         totals()
         fun state(status: CaptionStatus, timing: CaptionTiming? = null) {
@@ -78,14 +84,33 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         while (active()) {
             currentCoroutineContext().ensureActive()
             delay(continuity.remainingDelayMillis())
-            val group = withTimeoutOrNull(12_000) { queue.next() }
+            val targetWindows = groupPolicy.windows
+            val group = withTimeoutOrNull(12_000) { queue.next(targetWindows) }
             if (group == null) {
                 timeline = emptyList()
                 state(CaptionStatus.UNAVAILABLE)
                 return
             }
             val eligible = group.filter { it.samples.size in 16_000..80_000 }
-            val usable = eligible.filter { latency.admit(end(it), input.positionUs) }
+            val groupAudio = eligible.sumOf { it.durationMillis }
+            val forecast = if (targetWindows > 3) groupPolicy.prediction(groupAudio) else latency.predictionMillis
+            val usable = if (targetWindows <= 3) eligible.filter { latency.admit(end(it), input.positionUs, forecast) }
+                else {
+                    // Drop only oldest unfinishable work, then recalculate the smaller workload.
+                    val remaining = eligible.toMutableList()
+                    while (remaining.isNotEmpty()) {
+                        val budget = groupPolicy.prediction(remaining.sumOf { it.durationMillis })
+                        val oldest = remaining.first()
+                        if (latency.admit(end(oldest), input.positionUs, budget)) break
+                        remaining.removeAt(0)
+                    }
+                    remaining.filter { latency.admit(end(it), input.positionUs,
+                        groupPolicy.prediction(remaining.sumOf { w -> w.durationMillis })) }
+                }
+            if (group.size == targetWindows && usable.size < targetWindows) groupPolicy.admissionLimited()
+            preDroppedMs += group.filter { it !in usable }.sumOf { it.durationMillis }
+            CaptionDiagnosticJournal.record("DIRECT_GROUP_POLICY", 0,
+                "target=$targetWindows,predict_ms=$forecast")
             val dropped = group.count { it.samples.isNotEmpty() } - usable.size
             val predictedDrops = eligible.size - usable.size
             preDropped += dropped
@@ -156,11 +181,17 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
             val translationStarted = now()
             try {
                 if (missing.isNotEmpty()) {
-                    val translated = text.translateBatch(missing.map { fresh[it].text })
-                    check(translated.size == missing.size) { "Invalid direct output count" }
-                    missing.forEachIndexed { index, slot ->
-                        output[slot] = translated[index]
-                        if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].text, output[slot])
+                    for (batch in missing.chunked(3)) {
+                        currentCoroutineContext().ensureActive()
+                        if (!active()) return
+                        val slots = batch.filterNot { stale(fresh[it]) }
+                        if (slots.isEmpty()) continue
+                        val translated = text.translateBatch(slots.map { fresh[it].text })
+                        check(translated.size == slots.size) { "Invalid direct output count" }
+                        slots.forEachIndexed { index, slot ->
+                            output[slot] = translated[index]
+                            if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].text, output[slot])
+                        }
                     }
                 }
                 continuity.success()
@@ -181,6 +212,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
             CaptionDiagnosticJournal.record("CAPTION_LATENCY", timing.totalMillis,
                 "audio_ms=${timing.audioMillis},speech_ms=${timing.speechMillis},text_ms=${timing.translationMillis}")
             completed++
+            timedAudioMs += timing.audioMillis
             wallMs += timing.totalMillis
             speechMs += timing.speechMillis
             textMs += timing.translationMillis
@@ -208,6 +240,9 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 "ready=${cues.size},stale=$staleCount,overflow=${scheduled.overflow}")
             if (cues.isNotEmpty()) state(CaptionStatus.LISTENING, timing)
             latency.observe(timing.totalMillis, timing.translationMillis)
+            groupPolicy.observe(timing.audioMillis, timing.totalMillis,
+                usable.size == targetWindows && timing.audioMillis >= targetWindows * 1_800L,
+                cues.isNotEmpty() && staleCount == 0 && scheduled.overflow == 0)
         }
     }
 }

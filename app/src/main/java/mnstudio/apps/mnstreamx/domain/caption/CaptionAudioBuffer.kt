@@ -11,4 +11,7 @@ internal object CaptionAudioBuffer {
 
     fun polish(onUndelivered: ((AudioWindow) -> Unit)? = null): Channel<AudioWindow> =
         Channel(POLISH_CAPACITY, BufferOverflow.DROP_OLDEST, onUndeliveredElement = onUndelivered)
+    const val DIRECT_CAPACITY = 8
+    fun direct(onUndelivered: (AudioWindow) -> Unit): Channel<AudioWindow> =
+        Channel(DIRECT_CAPACITY, BufferOverflow.DROP_OLDEST, onUndeliveredElement = onUndelivered)
 }

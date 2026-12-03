@@ -6,11 +6,12 @@ import java.util.ArrayDeque
 object CaptionDiagnosticJournal {
     private const val LIMIT = 96
     private val totals = linkedMapOf<String, String>()
-    private val totalStages = setOf("DIRECT_TOTAL", "DIRECT_LOSS_TOTAL", "DIRECT_AUDIO_TOTAL", "DIRECT_TIMING_TOTAL")
+    private val totalStages = setOf("DIRECT_TOTAL", "DIRECT_LOSS_TOTAL", "DIRECT_AUDIO_TOTAL", "DIRECT_TIMING_TOTAL", "DIRECT_INPUT_TOTAL", "DIRECT_COVERAGE_TOTAL")
     private val entries = ArrayDeque<String>()
     @Synchronized fun record(stage: String, elapsedMs: Long, detail: String = "") {
         if (!stage.matches(Regex("[A-Z_]{2,32}"))) return
-        val suffix = if (detail.matches(Regex("[a-zA-Z0-9_=, -]{0,64}"))) detail else ""
+        val maxDetail = if (stage in totalStages) 96 else 64
+        val suffix = if (detail.length <= maxDetail && detail.matches(Regex("[a-zA-Z0-9_=, -]*"))) detail else ""
         val line = "$stage | ${elapsedMs.coerceIn(0, 600_000)} ms" + if (suffix.isEmpty()) "" else " | $suffix"
         if (stage in totalStages) { totals[stage] = line; return }
         if (entries.size == LIMIT) entries.removeFirst()

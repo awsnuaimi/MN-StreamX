@@ -31,10 +31,11 @@ class PolishCaptionService : Service() {
     }
     private var active: Session? = null
 
-    private inner class Session(val id: Int, val client: Messenger) : CaptionAudioInput {
+    private inner class Session(val id: Int, val client: Messenger, direct: Boolean) : CaptionAudioInput {
         private var totalDropped = 0L
-        private val dropped = java.util.concurrent.atomic.AtomicInteger()
-        val frames = CaptionAudioBuffer.polish { dropped.incrementAndGet() }
+        val accounting = CaptionAudioAccounting()
+        val frames = if (direct) CaptionAudioBuffer.direct(accounting::undelivered)
+            else CaptionAudioBuffer.polish(accounting::undelivered)
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
         var observer: Job? = null
         var memoryStop: CaptionProgress? = null
@@ -47,10 +48,13 @@ class PolishCaptionService : Service() {
             return CaptionFeed(frames) { frames.close() }
         }
         fun flushAudioDrops() {
-            val count = dropped.getAndSet(0)
+            val snapshot = accounting.snapshot()
+            val count = snapshot.dropped - totalDropped
             if (count > 0) CaptionDiagnosticJournal.record("DIRECT_AUDIO_DROP", 0, "count=$count")
-            totalDropped += count
+            totalDropped = snapshot.dropped
             CaptionDiagnosticJournal.record("DIRECT_AUDIO_TOTAL", 0, "count=$totalDropped")
+            CaptionDiagnosticJournal.record("DIRECT_INPUT_TOTAL", 0,
+                "received=${snapshot.received},received_ms=${snapshot.receivedMs},drop_ms=${snapshot.droppedMs}")
         }
         fun acknowledge() {
             val now = SystemClock.elapsedRealtime()
@@ -81,7 +85,8 @@ class PolishCaptionService : Service() {
             val target = CaptionLanguage.fromTag(message.data.getString("target")) ?: return true
             // Superseded clients must also receive a terminal result.
             stopSession(CaptionProgress(CaptionStatus.POLISH_STOPPED))
-            val session = Session(message.arg1, sender)
+            val session = Session(message.arg1, sender, target == CaptionLanguage.ARABIC &&
+                noBackupFilesDir.resolve("direct-lab/phase5-model").exists())
             try { sender.binder.linkToDeath(session.death, 0) } catch (_: RemoteException) { return true }
             active = session
             CaptionDiagnosticJournal.clearDirectTotals()
@@ -112,7 +117,9 @@ class PolishCaptionService : Service() {
                 if (session.memoryStop == null && pcm != null && pcm.size <= PolishCaptionWire.MAX_SAMPLES) {
                     session.positionUs = message.data.getLong("position")
                     val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
-                    session.frames.trySend(AudioWindow(samples, message.data.getLong("start")))
+                    val window = AudioWindow(samples, message.data.getLong("start"))
+                    session.accounting.receive(window)
+                    if (session.frames.trySend(window).isFailure) session.accounting.undelivered(window)
                 }
                 session.acknowledge()
             }

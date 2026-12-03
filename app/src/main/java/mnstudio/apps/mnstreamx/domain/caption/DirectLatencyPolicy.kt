@@ -12,8 +12,8 @@ internal class DirectLatencyPolicy {
     fun ageMillis(endUs: Long, positionUs: Long): Long =
         if (positionUs == Long.MIN_VALUE) 0 else ((positionUs - endUs) / 1000).coerceAtLeast(0)
 
-    fun admit(endUs: Long, positionUs: Long): Boolean =
-        ageMillis(endUs, positionUs) <= maxLagMillis - predictedMs
+    fun admit(endUs: Long, positionUs: Long, forecastMs: Long = predictedMs): Boolean =
+        ageMillis(endUs, positionUs) <= maxLagMillis - forecastMs.coerceAtLeast(0)
 
     fun expired(endUs: Long, positionUs: Long, reserveMs: Long = 0): Boolean =
         ageMillis(endUs, positionUs) > maxLagMillis - reserveMs.coerceIn(0, 12_000L)
