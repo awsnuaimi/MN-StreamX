@@ -13,7 +13,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 class PolishCaptionPerformanceWireTest {
-    @Before fun prepare() = CaptionDiagnosticJournal.clear()
+    @Before fun prepare() {
+        PolishCaptionWire.resetPerformance()
+        CaptionDiagnosticJournal.clear()
+    }
     @After fun cleanup() = CaptionDiagnosticJournal.clear()
 
     @Test fun workerPerformanceCanReachHostWithoutAnyNewCue() {
@@ -118,3 +121,5 @@ class PolishCaptionPerformanceWireTest {
         assertEquals(rows.map { (key, value) -> "$key | 0 ms | $value" },
             CaptionDiagnosticJournal.summaries())
     }
+
+}
