@@ -19,11 +19,19 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     private var recognizer: Recognizer? = null
     private var decoded = false
     private val decoder = VoskWindowDecoder()
+    private var groupProfile = false
+    private var groupColdLoad = false
+    private var groupFixedMillis = 0L
+    private var groupDecodeMillis: Long? = null
+    override val lastGroupDecodeMillis get() = groupDecodeMillis
+    override val lastGroupFixedMillis: Long? get() = if (groupProfile && groupColdLoad) groupFixedMillis else null
     private fun clock() = System.nanoTime() / 1_000_000L
     private inline fun <T> measured(stage: String, block: () -> T): T {
         val start = clock()
         try { return block() } finally {
-            CaptionDiagnosticJournal.record("VOSK_PROFILE", clock() - start, "stage=$stage")
+            val elapsed = (clock() - start).coerceAtLeast(0L)
+            if (groupProfile) groupFixedMillis += elapsed
+            CaptionDiagnosticJournal.record("VOSK_PROFILE", elapsed, "stage=$stage")
         }
     }
     init { load() }
@@ -72,13 +80,19 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
         require(modelLanguage == "pl")
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
+        groupProfile = true
+        groupColdLoad = model == null
+        groupFixedMillis = 0L
+        groupDecodeMillis = null
         beforeWindow() // admit cold allocation before loading
         val voice = load()
         CaptionNativeCheckpoint.mark("VOSK_DECODE")
+        val decodeStarted = clock()
         val result = decoder.decodeGroup(windows, adapter(voice)) {
             beforeWindow(); check(!cancelled.get())
         }
         currentCoroutineContext().ensureActive(); check(!cancelled.get()); decoded = true
+        groupDecodeMillis = (clock() - decodeStarted).coerceAtLeast(0L)
         return result
     }
     override fun cancel() { cancelled.set(true) }

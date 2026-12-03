@@ -10,7 +10,19 @@ class DirectGroupPolicyTest {
         check(policy.windows == 3)
         repeat(3) { policy.observe(6000, 15000, true, true) }
         check(policy.windows == 4)
-        check(policy.prediction(8000) == 20000L)
+        check(policy.prediction(8000) == 18500L)
+    }
+    @Test fun measuredFixedCostUnlocksTrialBlockedByLinearPrediction() {
+        val policy = DirectGroupPolicy()
+        repeat(3) { policy.observe(6000, 20000, true, true, 4500) }
+        check(policy.prediction(8000) == 25166L)
+        check(policy.windows == 4)
+    }
+    @Test fun noTrialWhenEvenAffinePredictionExceedsBudget() {
+        val policy = DirectGroupPolicy()
+        repeat(3) { policy.observe(6000, 23000, true, true, 4500) }
+        check(policy.prediction(8000) > 26000L)
+        check(policy.windows == 3)
     }
     @Test fun slowerTrialBacksOffAndDoesNotImmediatelyRetry() {
         val policy = DirectGroupPolicy()

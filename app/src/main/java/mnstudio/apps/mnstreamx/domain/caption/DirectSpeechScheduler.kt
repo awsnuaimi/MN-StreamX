@@ -16,6 +16,17 @@ internal class DirectSpeechWindows(private val source: ReceiveChannel<AudioWindo
         require(maxWindows in 1..DirectGroupPolicy.MAX_WINDOWS)
         val first = pending ?: source.receiveCatching().getOrNull() ?: return null
         pending = null
+        return collect(first, maxWindows)
+    }
+
+    fun nextReady(maxWindows: Int): List<AudioWindow>? {
+        require(maxWindows in 1..DirectGroupPolicy.MAX_WINDOWS)
+        val first = pending ?: source.tryReceive().getOrNull() ?: return null
+        pending = null
+        return collect(first, maxWindows)
+    }
+
+    private fun collect(first: AudioWindow, maxWindows: Int): List<AudioWindow> {
         val result = mutableListOf(first)
         var samples = first.samples.size.toLong()
         while (result.size < maxWindows) {
@@ -28,6 +39,28 @@ internal class DirectSpeechWindows(private val source: ReceiveChannel<AudioWindo
             samples += next.samples.size
         }
         return result
+    }
+
+    data class Refreshed(val windows: List<AudioWindow>, val replaced: List<AudioWindow>)
+
+    /** In an overloaded trial, replace only an already unfinishable oldest window
+     * with a ready newer one. No waiting, no unbounded draining. */
+    fun refresh(group: List<AudioWindow>, canFinish: (List<AudioWindow>) -> Boolean): Refreshed {
+        if (group.isEmpty() || pending != null) return Refreshed(group, emptyList())
+        val kept = group.toMutableList()
+        val replaced = ArrayList<AudioWindow>()
+        repeat(CaptionAudioBuffer.DIRECT_CAPACITY) {
+            if (canFinish(kept)) return Refreshed(kept, replaced)
+            val next = source.tryReceive().getOrNull() ?: return Refreshed(kept, replaced)
+            if (next.startUs < kept.last().startUs || next.samples.size !in 16_000..80_000 ||
+                kept.drop(1).sumOf { it.samples.size.toLong() } + next.samples.size > kept.size * 32_000L) {
+                pending = next
+                return Refreshed(kept, replaced)
+            }
+            replaced.add(kept.removeAt(0))
+            kept.add(next)
+        }
+        return Refreshed(kept, replaced)
     }
 }
 
@@ -58,6 +91,22 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         var speechMs = 0L
         var textMs = 0L
         var overflowTotal = 0L
+        var voskGroups = 0L
+        var voskAudioMs = 0L
+        var voskDecodeMs = 0L
+        var voskSetupMs = 0L
+        var warmGroups = 0L
+        var speechOnlyGroups = 0L
+        var speechResident = false
+        var targetFour = 0L
+        var targetSix = 0L
+        var fullThree = 0L
+        var fullFour = 0L
+        var fullSix = 0L
+        fun releaseSpeech() {
+            speechResident = false
+            voice.releaseWorkingMemory()
+        }
         fun totals() {
             CaptionDiagnosticJournal.record("DIRECT_TOTAL", 0,
                 "groups=$groups,audio_ms=$audioMs,ready=$readyTotal,stale=$staleTotal")
@@ -67,6 +116,12 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 "n=$completed,wall_ms=$wallMs,speech_ms=$speechMs,text_ms=$textMs")
             CaptionDiagnosticJournal.record("DIRECT_COVERAGE_TOTAL", 0,
                 "timed_ms=$timedAudioMs,pre_drop_ms=$preDroppedMs")
+            CaptionDiagnosticJournal.record("DIRECT_VOSK_TOTAL", 0,
+                "n=$voskGroups,audio_ms=$voskAudioMs,decode_ms=$voskDecodeMs,setup_ms=$voskSetupMs")
+            CaptionDiagnosticJournal.record("DIRECT_WARM_TOTAL", 0,
+                "warm=$warmGroups,speech_only=$speechOnlyGroups")
+            CaptionDiagnosticJournal.record("DIRECT_TRIAL_TOTAL", 0,
+                "target4=$targetFour,target6=$targetSix,full3=$fullThree,full4=$fullFour,full6=$fullSix")
         }
         totals()
         fun state(status: CaptionStatus, timing: CaptionTiming? = null) {
@@ -81,168 +136,212 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         fun stale(item: TimedSpeech) = latency.expired(item.endUs, input.positionUs)
         input.limitWindow(2000)
         state(CaptionStatus.LISTENING)
-        while (active()) {
-            currentCoroutineContext().ensureActive()
-            delay(continuity.remainingDelayMillis())
-            val targetWindows = groupPolicy.windows
-            val group = withTimeoutOrNull(12_000) { queue.next(targetWindows) }
-            if (group == null) {
-                timeline = emptyList()
-                state(CaptionStatus.UNAVAILABLE)
-                return
-            }
-            val eligible = group.filter { it.samples.size in 16_000..80_000 }
-            val groupAudio = eligible.sumOf { it.durationMillis }
-            val forecast = if (targetWindows > 3) groupPolicy.prediction(groupAudio) else latency.predictionMillis
-            val usable = if (targetWindows <= 3) eligible.filter { latency.admit(end(it), input.positionUs, forecast) }
-                else {
-                    // Drop only oldest unfinishable work, then recalculate the smaller workload.
-                    val remaining = eligible.toMutableList()
-                    while (remaining.isNotEmpty()) {
-                        val budget = groupPolicy.prediction(remaining.sumOf { it.durationMillis })
-                        val oldest = remaining.first()
-                        if (latency.admit(end(oldest), input.positionUs, budget)) break
-                        remaining.removeAt(0)
+        try {
+            while (active()) {
+                currentCoroutineContext().ensureActive()
+                val wait = continuity.remainingDelayMillis()
+                if (wait > 0 && speechResident) releaseSpeech()
+                delay(wait)
+                val targetWindows = groupPolicy.windows
+                // Keep Vosk warm only for immediately following speech-only/cache-hit
+                // groups; release it before waiting for future audio or any ONNX inference.
+                val immediate = if (speechResident) queue.nextReady(targetWindows) else null
+                if (immediate == null && speechResident) releaseSpeech()
+                val initial = immediate ?: withTimeoutOrNull(12_000) { queue.next(targetWindows) }
+                val refreshed = if (initial != null && targetWindows > 3 && initial.size == targetWindows) {
+                    queue.refresh(initial) { candidate ->
+                        latency.admit(end(candidate.first()), input.positionUs,
+                            groupPolicy.prediction(candidate.sumOf { it.durationMillis }))
                     }
-                    remaining.filter { latency.admit(end(it), input.positionUs,
-                        groupPolicy.prediction(remaining.sumOf { w -> w.durationMillis })) }
+                } else DirectSpeechWindows.Refreshed(initial.orEmpty(), emptyList())
+                val group = if (initial == null) null else refreshed.windows
+                if (group == null) {
+                    timeline = emptyList()
+                    state(CaptionStatus.UNAVAILABLE)
+                    return
                 }
-            if (group.size == targetWindows && usable.size < targetWindows) groupPolicy.admissionLimited()
-            preDroppedMs += group.filter { it !in usable }.sumOf { it.durationMillis }
-            CaptionDiagnosticJournal.record("DIRECT_GROUP_POLICY", 0,
-                "target=$targetWindows,predict_ms=$forecast")
-            val dropped = group.count { it.samples.isNotEmpty() } - usable.size
-            val predictedDrops = eligible.size - usable.size
-            preDropped += dropped
-            groups++
-            if (predictedDrops > 0) CaptionDiagnosticJournal.record("DIRECT_PREDICT_DROP", 0, "count=$predictedDrops")
-            CaptionDiagnosticJournal.record("DIRECT_LATENCY_POLICY", 0,
-                "predict_ms=${latency.predictionMillis},lag_ms=${latency.maxLagMillis}")
-            totals()
-            CaptionDiagnosticJournal.record("DIRECT_SCHEDULE", 0,
-                "windows=${group.size},audio_ms=${usable.sumOf { it.durationMillis }},dropped=$dropped")
-            if (usable.isEmpty()) continue
-            val started = now()
-            val recognized = ArrayList<TimedSpeech>()
-            try {
-                text.releaseWorkingMemory()
-                if (voice is GroupedSpeechEngine) {
-                    val segments = voice.transcribeGroup(usable) {
-                        if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
-                        checkMemory(voice.memoryStage)
+                if (targetWindows == 4) targetFour++
+                if (targetWindows == 6) targetSix++
+                val eligible = group.filter { it.samples.size in 16_000..80_000 }
+                val groupAudio = eligible.sumOf { it.durationMillis }
+                val forecast = if (targetWindows > 3) groupPolicy.prediction(groupAudio) else latency.predictionMillis
+                val usable = if (targetWindows <= 3) eligible.filter { latency.admit(end(it), input.positionUs, forecast) }
+                    else {
+                        // Drop only oldest unfinishable work, then recalculate the smaller workload.
+                        val remaining = eligible.toMutableList()
+                        while (remaining.isNotEmpty()) {
+                            val budget = groupPolicy.prediction(remaining.sumOf { it.durationMillis })
+                            val oldest = remaining.first()
+                            if (latency.admit(end(oldest), input.positionUs, budget)) break
+                            remaining.removeAt(0)
+                        }
+                        remaining.filter { latency.admit(end(it), input.positionUs,
+                            groupPolicy.prediction(remaining.sumOf { w -> w.durationMillis })) }
                     }
-                    audioMs += usable.sumOf { it.durationMillis }
-                    recognized.addAll(segments.filter { CaptionTextQuality.usable(it.text) })
-                    rejectedTotal += segments.size - recognized.size
-                    if (segments.isEmpty()) CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
-                } else {
-                    for (window in usable) {
-                        currentCoroutineContext().ensureActive()
-                        if (!active()) return
-                        checkMemory(voice.memoryStage)
-                        val result = voice.transcribe(window.samples, "pl", false)
-                        audioMs += window.durationMillis
-                        if (!result.languageOnly && result.language == "pl" && CaptionTextQuality.usable(result.text)) {
-                            val begin = window.startUs + result.startMillis.coerceIn(0, window.durationMillis) * 1000
-                            val finish = window.startUs + result.endMillis.coerceIn(0, window.durationMillis) * 1000
-                            recognized.add(TimedSpeech(result.text, begin, maxOf(begin, finish)))
-                        } else CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
-                    }
-                }
-            } catch (error: CaptionDeadlineException) {
-                if (error.stage != CaptionStage.SPEECH) throw error
-                voice.recoverAfterDeadline()
-                CaptionDiagnosticJournal.record("CAPTION_FAILURE", error.elapsedMillis, "stage=SPEECH,type=deadline")
-                state(CaptionStatus.ADAPTING)
-            } finally {
-                // On ARM32 never hold Vosk while opening ONNX, including silence/deadlines.
-                voice.releaseWorkingMemory()
-            }
-            currentCoroutineContext().ensureActive()
-            if (!active()) return
-            val speechEnded = now()
-            val fresh = recognized.filterNot {
-                val reserve = if (cache.get(it.text) == null) latency.translationPredictionMillis else 0L
-                latency.expired(it.endUs, input.positionUs, reserve)
-            }
-            val staleBefore = recognized.size - fresh.size
-            repeat(staleBefore) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_or_oversize") }
-            if (fresh.isEmpty()) {
-                staleTotal += staleBefore
+                if (group.size == targetWindows && usable.size < targetWindows) groupPolicy.admissionLimited()
+                preDroppedMs += refreshed.replaced.sumOf { it.durationMillis } +
+                    group.filter { it !in usable }.sumOf { it.durationMillis }
+                CaptionDiagnosticJournal.record("DIRECT_GROUP_POLICY", 0,
+                    "target=$targetWindows,predict_ms=$forecast")
+                val dropped = refreshed.replaced.size + group.count { it.samples.isNotEmpty() } - usable.size
+                val predictedDrops = refreshed.replaced.size + eligible.size - usable.size
+                preDropped += dropped
+                groups++
+                if (predictedDrops > 0) CaptionDiagnosticJournal.record("DIRECT_PREDICT_DROP", 0, "count=$predictedDrops")
+                CaptionDiagnosticJournal.record("DIRECT_LATENCY_POLICY", 0,
+                    "predict_ms=${latency.predictionMillis},lag_ms=${latency.maxLagMillis}")
                 totals()
-                continue
-            }
-            val output = MutableList(fresh.size) { "" }
-            val missing = fresh.indices.filter { index ->
-                val cached = cache.get(fresh[index].text)
-                if (cached != null) output[index] = cached
-                cached == null
-            }
-            val translationStarted = now()
-            try {
-                if (missing.isNotEmpty()) {
-                    for (batch in missing.chunked(3)) {
-                        currentCoroutineContext().ensureActive()
-                        if (!active()) return
-                        val slots = batch.filterNot { stale(fresh[it]) }
-                        if (slots.isEmpty()) continue
-                        val translated = text.translateBatch(slots.map { fresh[it].text })
-                        check(translated.size == slots.size) { "Invalid direct output count" }
-                        slots.forEachIndexed { index, slot ->
-                            output[slot] = translated[index]
-                            if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].text, output[slot])
+                CaptionDiagnosticJournal.record("DIRECT_SCHEDULE", 0,
+                    "windows=${group.size},audio_ms=${usable.sumOf { it.durationMillis }},dropped=$dropped")
+                if (usable.isEmpty()) continue
+                val started = now()
+                val recognized = ArrayList<TimedSpeech>()
+                var speechCompleted = false
+                try {
+                    text.releaseWorkingMemory()
+                    if (voice is GroupedSpeechEngine) {
+                        val wasWarm = speechResident
+                        val segments = voice.transcribeGroup(usable) {
+                            if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
+                            checkMemory(voice.memoryStage)
+                        }
+                        speechResident = true
+                        if (wasWarm) warmGroups++
+                        voice.lastGroupDecodeMillis?.let { decode ->
+                            voskGroups++
+                            voskAudioMs += usable.sumOf { it.durationMillis }
+                            voskDecodeMs += decode
+                            // Setup only: native close/trim may occur later in this group.
+                            voskSetupMs += voice.lastGroupFixedMillis ?: 0L
+                        }
+                        audioMs += usable.sumOf { it.durationMillis }
+                        recognized.addAll(segments.filter { CaptionTextQuality.usable(it.text) })
+                        rejectedTotal += segments.size - recognized.size
+                        if (segments.isEmpty()) CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
+                    } else {
+                        for (window in usable) {
+                            currentCoroutineContext().ensureActive()
+                            if (!active()) return
+                            checkMemory(voice.memoryStage)
+                            val result = voice.transcribe(window.samples, "pl", false)
+                            audioMs += window.durationMillis
+                            if (!result.languageOnly && result.language == "pl" && CaptionTextQuality.usable(result.text)) {
+                                val begin = window.startUs + result.startMillis.coerceIn(0, window.durationMillis) * 1000
+                                val finish = window.startUs + result.endMillis.coerceIn(0, window.durationMillis) * 1000
+                                recognized.add(TimedSpeech(result.text, begin, maxOf(begin, finish)))
+                            } else CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty")
                         }
                     }
+                    speechCompleted = true
+                } catch (error: CaptionDeadlineException) {
+                    if (error.stage != CaptionStage.SPEECH) throw error
+                    speechResident = false
+                    voice.recoverAfterDeadline()
+                    CaptionDiagnosticJournal.record("CAPTION_FAILURE", error.elapsedMillis, "stage=SPEECH,type=deadline")
+                    state(CaptionStatus.ADAPTING)
+                } finally {
+                    // A failed speech stage must never leave native state resident.
+                    // Non-grouped engines keep the original unconditional handoff.
+                    if (!speechCompleted || voice !is GroupedSpeechEngine) releaseSpeech()
                 }
-                continuity.success()
-            } catch (error: CaptionDeadlineException) {
-                if (error.stage != CaptionStage.TRANSLATION) throw error
-                CaptionDiagnosticJournal.record("CAPTION_FAILURE", error.elapsedMillis, "stage=TRANSLATION,type=deadline")
-                continuity.deadline()
-                state(CaptionStatus.TRANSLATION_DELAYED)
-            } finally {
-                text.releaseWorkingMemory()
+                currentCoroutineContext().ensureActive()
+                if (!active()) return
+                val fresh = recognized.filterNot {
+                    val reserve = if (cache.get(it.text) == null) latency.translationPredictionMillis else 0L
+                    latency.expired(it.endUs, input.positionUs, reserve)
+                }
+                val staleBefore = recognized.size - fresh.size
+                repeat(staleBefore) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_or_oversize") }
+                if (fresh.isEmpty()) {
+                    if (speechCompleted) speechOnlyGroups++
+                    staleTotal += staleBefore
+                    totals()
+                    continue
+                }
+                val output = MutableList(fresh.size) { "" }
+                val missing = fresh.indices.filter { index ->
+                    val cached = cache.get(fresh[index].text)
+                    if (cached != null) output[index] = cached
+                    cached == null
+                }
+                // Only cached text or silence may coexist with a loaded Vosk model.
+                // No ONNX graph is opened until Vosk has been closed and trimmed.
+                if (missing.isNotEmpty() && speechResident) releaseSpeech()
+                if (missing.isEmpty() && speechCompleted) speechOnlyGroups++
+                val speechEnded = now()
+                val translationStarted = now()
+                try {
+                    if (missing.isNotEmpty()) {
+                        for (batch in missing.chunked(3)) {
+                            currentCoroutineContext().ensureActive()
+                            if (!active()) return
+                            val slots = batch.filterNot { stale(fresh[it]) }
+                            if (slots.isEmpty()) continue
+                            val translated = text.translateBatch(slots.map { fresh[it].text })
+                            check(translated.size == slots.size) { "Invalid direct output count" }
+                            slots.forEachIndexed { index, slot ->
+                                output[slot] = translated[index]
+                                if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].text, output[slot])
+                            }
+                        }
+                    }
+                    continuity.success()
+                } catch (error: CaptionDeadlineException) {
+                    if (error.stage != CaptionStage.TRANSLATION) throw error
+                    CaptionDiagnosticJournal.record("CAPTION_FAILURE", error.elapsedMillis, "stage=TRANSLATION,type=deadline")
+                    continuity.deadline()
+                    state(CaptionStatus.TRANSLATION_DELAYED)
+                } finally {
+                    text.releaseWorkingMemory()
+                }
+                currentCoroutineContext().ensureActive()
+                if (!active()) return
+                val finished = now()
+                val timing = CaptionTiming(usable.sumOf { it.durationMillis },
+                    (speechEnded - started).coerceAtLeast(0), (finished - translationStarted).coerceAtLeast(0),
+                    (translationStarted - speechEnded).coerceAtLeast(0), (finished - started).coerceAtLeast(0))
+                CaptionDiagnosticJournal.record("CAPTION_LATENCY", timing.totalMillis,
+                    "audio_ms=${timing.audioMillis},speech_ms=${timing.speechMillis},text_ms=${timing.translationMillis}")
+                completed++
+                if (usable.size == 3 && timing.audioMillis >= 5_400L) fullThree++
+                if (usable.size == 4 && timing.audioMillis >= 7_200L) fullFour++
+                if (usable.size == 6 && timing.audioMillis >= 10_800L) fullSix++
+                timedAudioMs += timing.audioMillis
+                wallMs += timing.totalMillis
+                speechMs += timing.speechMillis
+                textMs += timing.translationMillis
+                var staleCount = staleBefore
+                val cues = fresh.mapIndexedNotNull { index, item ->
+                    if (stale(item)) {
+                        staleCount++
+                        CaptionDiagnosticJournal.record("CAPTION_SKIP", timing.totalMillis, "reason=stale_after_decode")
+                        return@mapIndexedNotNull null
+                    }
+                    if (!CaptionTextQuality.usable(output[index])) {
+                        rejectedTotal++
+                        CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translated_empty")
+                        return@mapIndexedNotNull null
+                    }
+                    CaptionCue(output[index].trim(), item.startUs, item.endUs, finished)
+                }
+                val scheduled = DirectCueTimeline.append(timeline, cues, finished)
+                timeline = scheduled.cues
+                readyTotal += cues.size - scheduled.overflow
+                staleTotal += staleCount
+                overflowTotal += scheduled.overflow
+                totals()
+                CaptionDiagnosticJournal.record("DIRECT_CUES", 0,
+                    "ready=${cues.size},stale=$staleCount,overflow=${scheduled.overflow}")
+                if (cues.isNotEmpty()) state(CaptionStatus.LISTENING, timing)
+                if (missing.isNotEmpty()) latency.observe(timing.totalMillis, timing.translationMillis)
+                // Compare like-for-like cycles. Cache-only groups do not predict ONNX cost.
+                if (missing.isNotEmpty()) groupPolicy.observe(timing.audioMillis, timing.totalMillis,
+                    usable.size == targetWindows && timing.audioMillis >= targetWindows * 1_800L,
+                    cues.isNotEmpty() && staleCount == 0 && scheduled.overflow == 0,
+                    (voice as? GroupedSpeechEngine)?.lastGroupFixedMillis)
             }
-            currentCoroutineContext().ensureActive()
-            if (!active()) return
-            val finished = now()
-            val timing = CaptionTiming(usable.sumOf { it.durationMillis },
-                (speechEnded - started).coerceAtLeast(0), (finished - translationStarted).coerceAtLeast(0),
-                (translationStarted - speechEnded).coerceAtLeast(0), (finished - started).coerceAtLeast(0))
-            CaptionDiagnosticJournal.record("CAPTION_LATENCY", timing.totalMillis,
-                "audio_ms=${timing.audioMillis},speech_ms=${timing.speechMillis},text_ms=${timing.translationMillis}")
-            completed++
-            timedAudioMs += timing.audioMillis
-            wallMs += timing.totalMillis
-            speechMs += timing.speechMillis
-            textMs += timing.translationMillis
-            var staleCount = staleBefore
-            val cues = fresh.mapIndexedNotNull { index, item ->
-                if (stale(item)) {
-                    staleCount++
-                    CaptionDiagnosticJournal.record("CAPTION_SKIP", timing.totalMillis, "reason=stale_after_decode")
-                    return@mapIndexedNotNull null
-                }
-                if (!CaptionTextQuality.usable(output[index])) {
-                    rejectedTotal++
-                    CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translated_empty")
-                    return@mapIndexedNotNull null
-                }
-                CaptionCue(output[index].trim(), item.startUs, item.endUs, finished)
-            }
-            val scheduled = DirectCueTimeline.append(timeline, cues, finished)
-            timeline = scheduled.cues
-            readyTotal += cues.size - scheduled.overflow
-            staleTotal += staleCount
-            overflowTotal += scheduled.overflow
-            totals()
-            CaptionDiagnosticJournal.record("DIRECT_CUES", 0,
-                "ready=${cues.size},stale=$staleCount,overflow=${scheduled.overflow}")
-            if (cues.isNotEmpty()) state(CaptionStatus.LISTENING, timing)
-            latency.observe(timing.totalMillis, timing.translationMillis)
-            groupPolicy.observe(timing.audioMillis, timing.totalMillis,
-                usable.size == targetWindows && timing.audioMillis >= targetWindows * 1_800L,
-                cues.isNotEmpty() && staleCount == 0 && scheduled.overflow == 0)
+        } finally {
+            if (speechResident) releaseSpeech()
         }
     }
 }

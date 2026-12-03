@@ -27,7 +27,7 @@ internal object PolishCaptionWire {
         "DIRECT_CUES" to Regex("ready=[0-9]{1,2},stale=[0-9]{1,2},overflow=[0-9]{1,2}"),
         "DIRECT_STREAM" to Regex("windows=[1-6],resets=[1-6],segments=[0-6]"),
         "DIRECT_LATENCY_POLICY" to Regex("predict_ms=[0-9]{1,6},lag_ms=[0-9]{1,6}"),
-        "DIRECT_PREDICT_DROP" to Regex("count=[1-6]"),
+        "DIRECT_PREDICT_DROP" to Regex("count=[0-9]{1,2}"),
         "DIRECT_AUDIO_DROP" to Regex("count=[0-9]{1,9}"),
         "DIRECT_GROUP_POLICY" to Regex("target=[346],predict_ms=[0-9]{1,6}"),
         "VOSK_PROFILE" to Regex("stage=(LOAD|RECOGNIZER|CLOSE_RECOGNIZER|CLOSE_MODEL|TRIM)"),
@@ -43,6 +43,9 @@ internal object PolishCaptionWire {
     )
 
     private val summaryPatterns = mapOf(
+        "DIRECT_VOSK_TOTAL" to Regex("n=[0-9]{1,9},audio_ms=[0-9]{1,12},decode_ms=[0-9]{1,12},setup_ms=[0-9]{1,12}"),
+        "DIRECT_TRIAL_TOTAL" to Regex("target4=[0-9]{1,9},target6=[0-9]{1,9},full3=[0-9]{1,9},full4=[0-9]{1,9},full6=[0-9]{1,9}"),
+        "DIRECT_WARM_TOTAL" to Regex("warm=[0-9]{1,9},speech_only=[0-9]{1,9}"),
         "DIRECT_INPUT_TOTAL" to Regex("received=[0-9]{1,12},received_ms=[0-9]{1,12},drop_ms=[0-9]{1,12}"),
         "DIRECT_COVERAGE_TOTAL" to Regex("timed_ms=[0-9]{1,12},pre_drop_ms=[0-9]{1,12}"),
         "DIRECT_TOTAL" to Regex("groups=[0-9]{1,9},audio_ms=[0-9]{1,12},ready=[0-9]{1,9},stale=[0-9]{1,9}"),
@@ -67,7 +70,7 @@ internal object PolishCaptionWire {
     }
 
     @Synchronized fun readPerformance(data: Bundle) {
-        data.getStringArrayList("captionTotals")?.takeLast(6).orEmpty().forEach { line ->
+        data.getStringArrayList("captionTotals")?.takeLast(9).orEmpty().forEach { line ->
             if (line.length <= 120) {
                 val parts = line.split(" | ", limit = 3)
                 if (parts.size == 3 && parts[1] == "0 ms" && summaryPatterns[parts[0]]?.matches(parts[2]) == true)

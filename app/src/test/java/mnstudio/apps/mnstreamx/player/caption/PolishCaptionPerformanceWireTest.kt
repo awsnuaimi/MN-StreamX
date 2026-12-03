@@ -98,4 +98,23 @@ class PolishCaptionPerformanceWireTest {
         assertEquals(7, CaptionDiagnosticJournal.snapshot().size)
         assertEquals(2, CaptionDiagnosticJournal.summaries().size)
     }
-}
+    @Test fun phaseElevenAllNineSummariesReachHost() {
+        PolishCaptionWire.resetPerformance()
+        val rows = linkedMapOf(
+            "DIRECT_TOTAL" to "groups=4,audio_ms=24000,ready=3,stale=2",
+            "DIRECT_LOSS_TOTAL" to "pre=0,rejected=0,overflow=0",
+            "DIRECT_TIMING_TOTAL" to "n=4,wall_ms=60000,speech_ms=40000,text_ms=20000",
+            "DIRECT_COVERAGE_TOTAL" to "timed_ms=12000,pre_drop_ms=2000",
+            "DIRECT_VOSK_TOTAL" to "n=4,audio_ms=24000,decode_ms=20000,setup_ms=12000",
+            "DIRECT_WARM_TOTAL" to "warm=1,speech_only=1",
+            "DIRECT_TRIAL_TOTAL" to "target4=1,target6=0,full3=3,full4=1,full6=0",
+            "DIRECT_INPUT_TOTAL" to "received=15,received_ms=30000,drop_ms=6000",
+            "DIRECT_AUDIO_TOTAL" to "count=3"
+        )
+        rows.forEach { (key, value) -> CaptionDiagnosticJournal.record(key, 0, value) }
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(rows.map { (key, value) -> "$key | 0 ms | $value" },
+            CaptionDiagnosticJournal.summaries())
+    }

@@ -20,6 +20,10 @@ interface SpeechEngine : AutoCloseable {
 }
 /** Optional streaming support; only the direct Polish route calls this API. */
 interface GroupedSpeechEngine {
+    /** Last successful native group: decode excludes loading and closing. */
+    val lastGroupDecodeMillis: Long? get() = null
+    /** Setup + release measured for the current group, read after release. */
+    val lastGroupFixedMillis: Long? get() = null
     suspend fun transcribeGroup(windows: List<mnstudio.apps.mnstreamx.domain.caption.AudioWindow>,
         beforeWindow: () -> Unit): List<TimedSpeech>
 }

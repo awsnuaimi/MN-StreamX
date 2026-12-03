@@ -180,4 +180,100 @@ class DirectSpeechSchedulerTest {
             error("expected memory rejection")
         } catch (_: CaptionMemoryException) { check(released) }
     }
+
+    @Test fun trialRefreshKeepsOrderAndAccountsOnlyUnfinishableWindows() = runBlocking {
+        val channel = Channel<AudioWindow>(8)
+        val values = (0..7).map { window(it * 2_000_000L) }
+        values.forEach { channel.send(it) }
+        channel.close()
+        val queue = DirectSpeechWindows(channel)
+        val group = checkNotNull(queue.next(4))
+        val refreshed = queue.refresh(group) { it.first().startUs >= 4_000_000L }
+        check(refreshed.replaced == values.take(2))
+        check(refreshed.windows == values.subList(2, 6))
+        check(queue.nextReady(4) == values.drop(6))
+        check(queue.nextReady(4) == null)
+    }
+
+    @Test fun trialRefreshDoesNotDiscardFreshOrOutOfOrderAudio() = runBlocking {
+        val channel = Channel<AudioWindow>(8)
+        val values = listOf(window(0), window(2_000_000), window(4_000_000),
+            window(6_000_000), window(1_000_000))
+        values.forEach { channel.send(it) }; channel.close()
+        val queue = DirectSpeechWindows(channel)
+        val group = checkNotNull(queue.next(4))
+        check(queue.refresh(group) { true }.replaced.isEmpty())
+        val refreshed = queue.refresh(group) { false }
+        check(refreshed.replaced.isEmpty() && refreshed.windows == group)
+        check(queue.nextReady(4) == values.takeLast(1))
+    }
+
+    @Test fun warmSpeechOnlyGroupReusesModelButNeverOverlapsTextInference() = runBlocking {
+        CaptionDiagnosticJournal.clear()
+        val channel = Channel<AudioWindow>(6)
+        repeat(6) { channel.send(window(it * 2_000_000L)) }; channel.close()
+        var held = false
+        var loads = 0
+        var releases = 0
+        var groups = 0
+        var translations = 0
+        val voice = object : SpeechEngine, GroupedSpeechEngine {
+            override val lastGroupDecodeMillis: Long get() = 5000L
+            override val lastGroupFixedMillis: Long get() = 4000L
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("not grouped")
+            override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+                beforeWindow()
+                if (!held) { loads++; held = true }
+                return if (++groups == 1) emptyList() else listOf(TimedSpeech("dzień dobry", 6_000_000, 12_000_000))
+            }
+            override fun releaseWorkingMemory() { if (held) { releases++; held = false } }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val text = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String {
+                check(!held); translations++; return "صباح الخير"
+            }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 12_000_000L
+            override fun open() = error("feed already open")
+        }
+        DirectSpeechScheduler { 1000L }.run(channel, input, voice, text, CaptionDevice { true }, { true }, {})
+        check(groups == 2 && loads == 1 && releases == 1 && translations == 1 && !held)
+        check(CaptionDiagnosticJournal.summaries().any { it.endsWith("warm=1,speech_only=1") })
+        check(CaptionDiagnosticJournal.summaries().any { it.endsWith("n=2,audio_ms=12000,decode_ms=10000,setup_ms=8000") })
+        CaptionDiagnosticJournal.clear()
+    }
+
+    @Test fun speechOnlyModelReleasesWhenInputCloses() = runBlocking {
+        val channel = Channel<AudioWindow>(1)
+        channel.send(window(0)); channel.close()
+        var held = false
+        val voice = object : SpeechEngine, GroupedSpeechEngine {
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("not grouped")
+            override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+                beforeWindow(); held = true; return emptyList()
+            }
+            override fun releaseWorkingMemory() { held = false }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val text = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String = error("no speech")
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 2_000_000L
+            override fun open() = error("feed already open")
+        }
+        DirectSpeechScheduler { 1000L }.run(channel, input, voice, text, CaptionDevice { true }, { true }, {})
+        check(!held)
+    }
+
 }

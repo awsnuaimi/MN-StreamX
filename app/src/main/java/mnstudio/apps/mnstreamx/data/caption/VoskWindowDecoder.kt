@@ -11,6 +11,7 @@ import mnstudio.apps.mnstreamx.domain.model.SpeechText
 
 internal interface VoskWindowRecognizer {
     fun reset()
+    /** Synchronously consumes samples; must not retain the caller's reusable buffer. */
     fun accept(samples: ShortArray): String?
     fun finish(): String
 }
@@ -29,6 +30,9 @@ internal class VoskWindowDecoder(
         val context = currentCoroutineContext()
         val started = now()
         val output = ArrayList<TimedSpeech>()
+        // The native API consumes PCM synchronously. Keep the 100ms endpoint
+        // cadence, but avoid allocating a new ShortArray on every full chunk.
+        val pcm = ShortArray(1600)
         var segmentStart = windows.first().startUs
         var previousEnd = segmentStart
         var slot = -1
@@ -66,7 +70,9 @@ internal class VoskWindowDecoder(
             while (offset < window.samples.size) {
                 context.ensureActive()
                 val count = minOf(1600, window.samples.size - offset)
-                val part = voice.accept(CaptionPcm16.shorts(window.samples, offset, count))
+                val chunk = if (count == pcm.size) pcm else ShortArray(count)
+                CaptionPcm16.fill(window.samples, offset, chunk)
+                val part = voice.accept(chunk)
                 offset += count
                 if (part != null) emit(part, window.startUs + offset * 1_000_000L / 16000)
             }

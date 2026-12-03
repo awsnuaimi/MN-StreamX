@@ -44,4 +44,24 @@ class VoskStreamingGroupTest {
         check(fake.samples == 192000 && fake.resets == 1 && fake.finishes == 1)
         check(result.last().endUs == 12_000_000L)
     }
+    @Test fun reusablePcmBufferDoesNotChangeSamplesOrDropTail() = runBlocking {
+        val input = FloatArray(32013) { index -> ((index % 65536) - 32768) / 32768f }
+        input[12] = Float.NaN
+        val received = ArrayList<Short>()
+        val fullChunks = ArrayList<ShortArray>()
+        val voice = object : VoskWindowRecognizer {
+            override fun reset() = Unit
+            override fun accept(samples: ShortArray): String? {
+                if (samples.size == 1600) fullChunks.add(samples)
+                received.addAll(samples.toList())
+                return null
+            }
+            override fun finish() = "test"
+        }
+        VoskWindowDecoder().decodeGroup(listOf(AudioWindow(input, 0)), voice) {}
+        check(received.toShortArray().contentEquals(
+            mnstudio.apps.mnstreamx.domain.caption.CaptionPcm16.shorts(input, 0, input.size)))
+        check(fullChunks.size == 20 && fullChunks.all { it === fullChunks.first() })
+    }
+
 }
