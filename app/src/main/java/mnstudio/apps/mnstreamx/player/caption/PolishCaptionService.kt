@@ -48,13 +48,15 @@ class PolishCaptionService : Service() {
             return CaptionFeed(frames) { frames.close() }
         }
         fun flushAudioDrops() {
-            val snapshot = accounting.snapshot()
+            val (snapshot, discard) = synchronized(accounting) { accounting.snapshot() to accounting.discardSnapshot() }
             val count = snapshot.dropped - totalDropped
             if (count > 0) CaptionDiagnosticJournal.record("DIRECT_AUDIO_DROP", 0, "count=$count")
             totalDropped = snapshot.dropped
             CaptionDiagnosticJournal.record("DIRECT_AUDIO_TOTAL", 0, "count=$totalDropped")
             CaptionDiagnosticJournal.record("DIRECT_INPUT_TOTAL", 0,
                 "received=${snapshot.received},received_ms=${snapshot.receivedMs},drop_ms=${snapshot.droppedMs}")
+            CaptionDiagnosticJournal.record("DIRECT_DISCARD_TOTAL", 0,
+                "active_ms=${discard.activeMs},closing_ms=${discard.closingMs},send_fail_ms=${discard.sendFailMs}")
         }
         fun acknowledge() {
             val now = SystemClock.elapsedRealtime()
@@ -101,6 +103,8 @@ class PolishCaptionService : Service() {
                 running.join()
                 if (active === session) {
                     val result = session.memoryStop?.let { CaptionPipelineState(it) } ?: pipeline.uiState.value
+                    session.accounting.beginClosing()
+                    session.frames.cancel()
                     session.flushAudioDrops()
                     session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(result))
                     stopSession()
@@ -119,7 +123,7 @@ class PolishCaptionService : Service() {
                     val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
                     val window = AudioWindow(samples, message.data.getLong("start"))
                     session.accounting.receive(window)
-                    if (session.frames.trySend(window).isFailure) session.accounting.undelivered(window)
+                    if (session.frames.trySend(window).isFailure) session.accounting.sendFailed(window)
                 }
                 session.acknowledge()
             }
@@ -130,10 +134,13 @@ class PolishCaptionService : Service() {
     private fun stopSession(reason: CaptionProgress? = null) {
         val previous = active ?: return
         active = null
-        if (reason != null) previous.reply(PolishCaptionWire.DONE,
-            PolishCaptionWire.state(CaptionPipelineState(reason)))
         previous.observer?.cancel()
+        previous.accounting.beginClosing()
         previous.frames.cancel()
+        if (reason != null) {
+            previous.flushAudioDrops()
+            previous.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(CaptionPipelineState(reason)))
+        }
         try { previous.client.binder.unlinkToDeath(previous.death, 0) }
         catch (_: NoSuchElementException) { /* Parent already died. */ }
         pipeline.stop()
@@ -162,6 +169,7 @@ class PolishCaptionService : Service() {
         // Report DONE only after running.join() so the next attempt cannot race native cleanup.
         session.memoryStop = progress
         session.observer?.cancel()
+        session.accounting.beginClosing()
         session.frames.cancel()
         pipeline.stop()
     }

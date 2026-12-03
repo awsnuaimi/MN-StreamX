@@ -1,129 +1,49 @@
-package mnstudio.apps.mnstreamx.player.caption
+package mnstudio.apps.mnstreamx.domain.caption
 
-import android.os.Bundle
-import android.os.Message
-import android.os.Messenger
-import mnstudio.apps.mnstreamx.domain.caption.CaptionPipelineState
-import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
+import org.junit.Test
 
-internal object PolishCaptionWire {
-    const val START = 1
-    const val STOP = 2
-    const val AUDIO = 3
-    const val READY = 4
-    const val ACK = 5
-    const val STATE = 6
-    const val DONE = 7
-    const val LIMIT = 8
-    const val MEMORY = 9
-    const val MAX_SAMPLES = 80_000
-    private val memoryFormat = Regex("stage=(MODEL|RECOGNIZER|RELEASED),heap_mb=[0-9]+,pss_mb=[0-9]+")
-    private var lastMemory = emptyList<String>()
-    private var lastPerformance = emptyList<String>()
-    private val performancePatterns = mapOf(
-        "CAPTION_FAILURE" to Regex("(stage=(SPEECH|TRANSLATION|THROUGHPUT|LAG),type=deadline|type=(timeout|memory|oom|native_link|[A-Za-z][A-Za-z0-9]{0,30}(Exception|Error)))"),
-        "DIRECT_REJECT" to Regex("reason=(input_limit|output_limit|no_eos|no_arabic)"),
-        "DIRECT_SCHEDULE" to Regex("windows=[1-6],audio_ms=[0-9]{1,6},dropped=[0-9]{1,2}"),
-        "DIRECT_CUES" to Regex("ready=[0-9]{1,2},stale=[0-9]{1,2},overflow=[0-9]{1,2}"),
-        "DIRECT_STREAM" to Regex("windows=[1-6],resets=[1-6],segments=[0-6]"),
-        "DIRECT_LATENCY_POLICY" to Regex("predict_ms=[0-9]{1,6},lag_ms=[0-9]{1,6}"),
-        "DIRECT_PREDICT_DROP" to Regex("count=[0-9]{1,2}"),
-        "DIRECT_AUDIO_DROP" to Regex("count=[0-9]{1,9}"),
-        "DIRECT_GROUP_POLICY" to Regex("target=[346],predict_ms=[0-9]{1,6}"),
-        "VOSK_PROFILE" to Regex("stage=(LOAD|RECOGNIZER|CLOSE_RECOGNIZER|CLOSE_MODEL|TRIM)"),
-        "DIRECT_TOKENIZER" to Regex("stage=OPEN"),
-        "DIRECT_ROUTE" to Regex("route=pl-ar"),
-        "DIRECT_BATCH" to Regex("size=[123]"),
-        "DIRECT_MEMORY" to Regex("rss_mb=[0-9]{1,6},available_mb=[0-9]{1,6}"),
-        "DIRECT_DEADLINE" to Regex("reason=budget"),
-        "CAPTION_BATCH" to Regex("windows=[0-9]{1,2},dropped=[0-9]{1,2},audio_ms=[0-9]{1,6}"),
-        "CAPTION_LATENCY" to Regex("audio_ms=[0-9]{1,6},speech_ms=[0-9]{1,6},text_ms=[0-9]{1,6}"),
-        "CAPTION_SKIP" to Regex("reason=(stale_or_oversize|translation_cooldown|speech_empty|unsupported_language|lag|translated_empty|stale_after_decode)"),
-        "VOSK_WINDOW" to Regex("audio_ms=[0-9]{1,6},accepted_ms=[0-9]{1,6},partial=(true|false)")
-    )
-
-    private val summaryPatterns = mapOf(
-        "DIRECT_VOSK_TOTAL" to Regex("n=[0-9]{1,9},audio_ms=[0-9]{1,12},decode_ms=[0-9]{1,12},setup_ms=[0-9]{1,12}"),
-        "DIRECT_TRIAL_TOTAL" to Regex("target4=[0-9]{1,9},target6=[0-9]{1,9},full3=[0-9]{1,9},full4=[0-9]{1,9},full6=[0-9]{1,9}"),
-        "DIRECT_WARM_TOTAL" to Regex("warm=[0-9]{1,9},speech_only=[0-9]{1,9}"),
-        "DIRECT_INPUT_TOTAL" to Regex("received=[0-9]{1,12},received_ms=[0-9]{1,12},drop_ms=[0-9]{1,12}"),
-        "DIRECT_COVERAGE_TOTAL" to Regex("timed_ms=[0-9]{1,12},pre_drop_ms=[0-9]{1,12}"),
-        "DIRECT_TOTAL" to Regex("groups=[0-9]{1,9},audio_ms=[0-9]{1,12},ready=[0-9]{1,9},stale=[0-9]{1,9}"),
-        "DIRECT_LOSS_TOTAL" to Regex("pre=[0-9]{1,9},rejected=[0-9]{1,9},overflow=[0-9]{1,9}"),
-        "DIRECT_AUDIO_TOTAL" to Regex("count=[0-9]{1,12}"),
-        "DIRECT_TIMING_TOTAL" to Regex("n=[0-9]{1,9},wall_ms=[0-9]{1,12},speech_ms=[0-9]{1,12},text_ms=[0-9]{1,12}")
-    )
-
-    private fun performanceLine(line: String): Triple<String, Long, String>? {
-        if (line.length > 120) return null
-        val parts = line.split(" | ", limit = 3)
-        if (parts.size != 3 || !parts[1].endsWith(" ms")) return null
-        val elapsed = parts[1].removeSuffix(" ms").toLongOrNull() ?: return null
-        if (elapsed !in 0L..600_000L || performancePatterns[parts[0]]?.matches(parts[2]) != true) return null
-        return Triple(parts[0], elapsed, parts[2])
+class DirectGroupMeasurementsTest {
+    @Test fun recordsOnlyFullSizedCompletedGroups() {
+        val metrics = DirectGroupMeasurements()
+        metrics.observe(3, 6000, 15000, 2)
+        metrics.observe(4, 8000, 17000, 3)
+        metrics.observe(6, 12000, 22000, 4)
+        metrics.observe(3, 2000, 4000, 1)
+        metrics.observe(2, 4000, 6000, 1)
+        metrics.observe(6, 12000, 0, 1)
+        check(metrics.snapshot(3) == DirectGroupMeasurements.Measurement(1, 6000, 15000, 2))
+        check(metrics.snapshot(4) == DirectGroupMeasurements.Measurement(1, 8000, 17000, 3))
+        check(metrics.snapshot(6) == DirectGroupMeasurements.Measurement(1, 12000, 22000, 4))
     }
-
-    fun performance() = Bundle().apply {
-        val lines = CaptionDiagnosticJournal.snapshot().filter { performanceLine(it) != null }.takeLast(8)
-        putStringArrayList("captionPerformance", ArrayList(lines))
-        putStringArrayList("captionTotals", ArrayList(CaptionDiagnosticJournal.summaries()))
+    @Test fun usesWeightedAudioAndWallTotals() {
+        val metrics = DirectGroupMeasurements()
+        metrics.observe(4, 8000, 17000, 3)
+        metrics.observe(4, 7400, 19000, 0)
+        check(metrics.snapshot(4) == DirectGroupMeasurements.Measurement(2, 15400, 36000, 3))
     }
-
-    @Synchronized fun readPerformance(data: Bundle) {
-        data.getStringArrayList("captionTotals")?.takeLast(9).orEmpty().forEach { line ->
-            if (line.length <= 120) {
-                val parts = line.split(" | ", limit = 3)
-                if (parts.size == 3 && parts[1] == "0 ms" && summaryPatterns[parts[0]]?.matches(parts[2]) == true)
-                    CaptionDiagnosticJournal.record(parts[0], 0, parts[2])
-            }
-        }
-        val lines = data.getStringArrayList("captionPerformance")?.takeLast(8).orEmpty()
-            .filter { performanceLine(it) != null }
-        if (lines.isEmpty() || lines == lastPerformance) return
-        val overlap = (minOf(lastPerformance.size, lines.size) downTo 0).first {
-            lastPerformance.takeLast(it) == lines.take(it)
-        }
-        lines.drop(overlap).forEach { line ->
-            performanceLine(line)?.let { (stage, elapsed, detail) ->
-                CaptionDiagnosticJournal.record(stage, elapsed, detail)
-            }
-        }
-        lastPerformance = lines
+    @Test fun allSizeSummariesSurviveJournalRotation() {
+        CaptionDiagnosticJournal.clear()
+        try {
+            val metrics = DirectGroupMeasurements()
+            metrics.observe(3, 6000, 15000, 2)
+            metrics.record()
+            repeat(120) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty") }
+            check(CaptionDiagnosticJournal.summaries().size == 3)
+            check(CaptionDiagnosticJournal.summaries().any { it ==
+                "DIRECT_THREE_TOTAL | 0 ms | n=1,audio_ms=6000,wall_ms=15000,ready=2" })
+        } finally { CaptionDiagnosticJournal.clear() }
     }
-
-    @Synchronized fun resetPerformance() {
-        lastPerformance = emptyList()
-        lastMemory = emptyList()
-        CaptionDiagnosticJournal.clearDirectTotals()
-    }
-
-    fun send(to: Messenger, type: Int, id: Int, from: Messenger? = null, data: Bundle = Bundle()) {
-        val message = Message.obtain(null, type, id, 0)
-        message.replyTo = from
-        message.data = data
-        to.send(message)
-    }
-
-    fun state(value: CaptionPipelineState) = Bundle().apply {
-        putSerializable("state", value)
-        putAll(performance())
-        val measurements = CaptionDiagnosticJournal.snapshot()
-            .filter { it.startsWith("VOSK_MEMORY |") }.takeLast(3)
-            .map { it.substringAfter(" ms | ", "") }
-        putStringArrayList("voskMemory", ArrayList(measurements))
-    }
-
-    @Suppress("DEPRECATION")
-    @Synchronized fun read(data: Bundle): CaptionPipelineState? {
-        data.classLoader = CaptionPipelineState::class.java.classLoader
-        val value = data.getSerializable("state") as? CaptionPipelineState ?: return null
-        readPerformance(data)
-        val measurements = data.getStringArrayList("voskMemory")?.takeLast(3).orEmpty()
-            .filter { it.length <= 64 && memoryFormat.matches(it) }
-        if (measurements.isNotEmpty() && measurements != lastMemory) {
-            measurements.forEach { CaptionDiagnosticJournal.record("VOSK_MEMORY", 0, it) }
-            lastMemory = measurements
-        }
-        return value
+    @Test fun distinguishesActiveClosingAndFailedSendSamples() {
+        val accounting = CaptionAudioAccounting()
+        val one = AudioWindow(FloatArray(16000), 0)
+        val two = AudioWindow(FloatArray(32000), 1_000_000)
+        val three = AudioWindow(FloatArray(48000), 3_000_000)
+        listOf(one, two, three).forEach(accounting::receive)
+        accounting.undelivered(one)
+        accounting.sendFailed(two)
+        accounting.beginClosing()
+        accounting.undelivered(three)
+        check(accounting.snapshot() == CaptionAudioAccounting.Snapshot(3, 6000, 3, 6000))
+        check(accounting.discardSnapshot() == CaptionAudioAccounting.Discard(1000, 3000, 2000))
     }
 }

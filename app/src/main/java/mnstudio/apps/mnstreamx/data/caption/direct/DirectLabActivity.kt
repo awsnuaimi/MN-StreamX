@@ -57,6 +57,7 @@ class DirectLabActivity : Activity() {
     private lateinit var externalButton: Button
     private lateinit var localChoices: LinearLayout
     private lateinit var testButton: Button
+    private lateinit var hybridButton: Button
     private lateinit var shareButton: Button
     private lateinit var exportButton: Button
     private lateinit var deleteButton: Button
@@ -140,6 +141,7 @@ class DirectLabActivity : Activity() {
         externalButton = button("Andere Datei-App öffnen") { pickModel(external = true) }
         pickerButton = button("System-Dateiauswahl (optional)") { pickModel() }
         testButton = button("Test starten · 12 Sätze einzeln + in Dreiergruppen") { startTest() }
+        hybridButton = button("Phase 12 · Vosk/ONNX Paralleltest (experimentell)") { startHybridTest() }
         shareButton = button("Bericht teilen") { shareReport() }
         exportButton = button("Bericht speichern (USB/Dateien)") { exportReport() }
         deleteButton = button("Importiertes Modell löschen") {
@@ -202,6 +204,7 @@ class DirectLabActivity : Activity() {
         for (i in 0 until localChoices.childCount) localChoices.getChildAt(i).isEnabled = canImport
         if (folder.exists()) localChoices.removeAllViews()
         testButton.isEnabled = !busy && folder.exists()
+        hybridButton.isEnabled = testButton.isEnabled
         deleteButton.isEnabled = !busy && folder.exists()
         shareButton.isEnabled = !busy && report.baseFile.isFile
         exportButton.isEnabled = shareButton.isEnabled
@@ -505,6 +508,13 @@ class DirectLabActivity : Activity() {
         }
     }
 
+    private fun startHybridTest() = execute(
+        "Phase 12: RAM-geschützter Test mit synthetischer Sprache. Keine Wiedergabe starten …",
+        isTest = true, timeoutMs = 180_000L
+    ) {
+        summarize(DirectHybridLab(this, folder, ::save).run())
+    }
+
     private fun startTest() = execute("Test läuft. Bitte nicht zur Wiedergabe wechseln …", isTest = true) {
         val samples = JSONArray()
         val checkpoints = JSONArray()
@@ -596,7 +606,24 @@ class DirectLabActivity : Activity() {
 
     private fun readReport(): JSONObject? = try { JSONObject(String(report.readFully(), Charsets.UTF_8)) }
         catch (_: Exception) { null }
-    private fun summarize(data: JSONObject): String = "Status: ${data.optString("status")}\n" +
+    private fun summarize(data: JSONObject): String {
+        if (data.optString("kind") == "hybrid-lab") {
+            val rows = data.optJSONArray("modes") ?: JSONArray()
+            return buildString {
+                appendLine("Phase 12 · ${data.optString("status")}")
+                appendLine("Nur Labortest. Live-Untertitel bleiben seriell.")
+                appendLine("Peak RSS (Prozess): ${data.optLong("peak_rss_kib") / 1024} MiB")
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    appendLine("${row.optString("mode")}: ${row.optString("status")} · ${row.optLong("wall_ms")} ms")
+                    if (row.optString("status") != "completed") appendLine(row.optString("stop_reason", row.optString("error")))
+                }
+                appendLine("Letzter Schritt: ${data.optString("stage")}")
+                appendLine("${data.optString("error")}")
+                append("Bitte Bericht teilen.")
+            }
+        }
+        return "Status: ${data.optString("status")}\n" +
         "Sätze: ${data.optJSONArray("samples")?.length() ?: 0}/24\n" +
         "Peak RSS: ${data.optLong("peak_rss_kib") / 1024} MiB\n" +
         "Letzter Schritt: ${data.optString("stage")}\n${data.optString("error")}\n" +
@@ -607,6 +634,7 @@ class DirectLabActivity : Activity() {
                 "${row.optString("polish")} → ${row.optString("arabic")} (${row.optLong("ready_ms")} ms)"
             }
         } ?: "")
+    }
 
     private fun exportReport() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)

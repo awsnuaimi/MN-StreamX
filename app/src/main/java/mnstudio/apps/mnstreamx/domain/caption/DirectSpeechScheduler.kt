@@ -78,6 +78,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         var timeline = emptyList<CaptionCue>()
         val latency = DirectLatencyPolicy()
         val groupPolicy = DirectGroupPolicy()
+        val groupMeasurements = DirectGroupMeasurements()
         var timedAudioMs = 0L
         var preDroppedMs = 0L
         var groups = 0L
@@ -122,6 +123,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 "warm=$warmGroups,speech_only=$speechOnlyGroups")
             CaptionDiagnosticJournal.record("DIRECT_TRIAL_TOTAL", 0,
                 "target4=$targetFour,target6=$targetSix,full3=$fullThree,full4=$fullFour,full6=$fullSix")
+            groupMeasurements.record()
         }
         totals()
         fun state(status: CaptionStatus, timing: CaptionTiming? = null) {
@@ -326,6 +328,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 }
                 val scheduled = DirectCueTimeline.append(timeline, cues, finished)
                 timeline = scheduled.cues
+                groupMeasurements.observe(usable.size, timing.audioMillis, timing.totalMillis, cues.size - scheduled.overflow)
                 readyTotal += cues.size - scheduled.overflow
                 staleTotal += staleCount
                 overflowTotal += scheduled.overflow
