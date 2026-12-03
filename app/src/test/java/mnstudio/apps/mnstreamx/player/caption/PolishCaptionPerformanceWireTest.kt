@@ -13,6 +13,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 class PolishCaptionPerformanceWireTest {
+    @Test fun freshnessMeasurementsSurviveTransportWithoutImportingFreeText() {
+        CaptionDiagnosticJournal.record("DIRECT_FRESH_TOTAL", 0, "groups=2,windows=4,audio_ms=8000")
+        CaptionDiagnosticJournal.record("DIRECT_FRESH_DROP", 0, "count=2,audio_ms=4000")
+        CaptionDiagnosticJournal.record("DIRECT_FRESH_DROP", 0, "count=2,audio_ms=private")
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(listOf("DIRECT_FRESH_TOTAL | 0 ms | groups=2,windows=4,audio_ms=8000"),
+            CaptionDiagnosticJournal.summaries())
+        assertTrue(CaptionDiagnosticJournal.snapshot().contains("DIRECT_FRESH_DROP | 0 ms | count=2,audio_ms=4000"))
+        assertFalse(CaptionDiagnosticJournal.snapshot().any { it.contains("private") })
+    }
     @Test fun phaseThirteenGateAndRejectionReasonsReachHostWithoutText() {
         PolishCaptionWire.resetPerformance()
         CaptionDiagnosticJournal.clear()

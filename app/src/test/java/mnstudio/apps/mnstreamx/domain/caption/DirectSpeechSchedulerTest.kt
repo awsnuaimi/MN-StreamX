@@ -12,6 +12,79 @@ import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 
 class DirectSpeechSchedulerTest {
+    @Test fun baseGroupRefreshHasABoundedBudgetAndAccountsForEveryWindow() = runBlocking {
+        val channel = Channel<AudioWindow>(8)
+        val all = (0..7).map { window(it * 2_000_000L) }
+        all.forEach { channel.send(it) }; channel.close()
+        val queue = DirectSpeechWindows(channel)
+        val first = checkNotNull(queue.next(3))
+        val result = queue.refresh(first, maxPulls = 2) { false }
+        check(result.replaced == all.take(2))
+        check(result.windows == all.subList(2, 5))
+        val remaining = checkNotNull(queue.nextReady(3))
+        check(result.replaced + result.windows + remaining == all)
+        check(queue.nextReady(3) == null)
+    }
+
+    @Test fun refreshWithNoReadyReplacementPreservesItsInputWithoutWaiting() = runBlocking {
+        val channel = Channel<AudioWindow>(1)
+        val input = window(0)
+        channel.send(input)
+        val queue = DirectSpeechWindows(channel)
+        val result = queue.refresh(checkNotNull(queue.next(3))) { false }
+        check(result.windows == listOf(input) && result.replaced.isEmpty())
+        channel.cancel()
+    }
+
+    @Test fun measuredOverloadRefreshesBaseGroupsAndSeparatesFreshnessFromDeadlineDrops() = runBlocking {
+        CaptionDiagnosticJournal.clear()
+        val channel = Channel<AudioWindow>(8)
+        repeat(3) { channel.send(window(it * 2_000_000L)) }
+        var clock = 0L
+        var position = 6_000_000L
+        var running = true
+        var completed = 0
+        val selected = mutableListOf<List<Long>>()
+        val voice = object : SpeechEngine, GroupedSpeechEngine {
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("Grouped only")
+            override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+                beforeWindow()
+                selected.add(windows.map { it.startUs })
+                if (selected.size == 1) {
+                    repeat(8) { channel.send(window(6_000_000 + it * 2_000_000L)) }
+                    channel.close()
+                    position = 22_000_000
+                }
+                clock += 9000
+                return listOf(TimedSpeech("tekst${selected.size}", windows.first().startUs,
+                    windows.last().startUs + 2_000_000))
+            }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val translator = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String { clock += 6000; return "ترجمة $text" }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs get() = position
+            override fun open() = error("Already open")
+        }
+        try {
+            DirectSpeechScheduler { clock }.run(channel, input, voice, translator,
+                CaptionDevice { true }, { running }, { state ->
+                    if (state.timing != null && ++completed == 2) running = false
+                })
+            check(selected == listOf(listOf(0L, 2_000_000L, 4_000_000L),
+                listOf(14_000_000L, 16_000_000L, 18_000_000L)))
+            check(CaptionDiagnosticJournal.summaries().contains(
+                "DIRECT_FRESH_TOTAL | 0 ms | groups=1,windows=4,audio_ms=8000"))
+            check(CaptionDiagnosticJournal.snapshot().none { it.startsWith("DIRECT_PREDICT_DROP |") })
+            check(channel.tryReceive().getOrNull()?.startUs == 20_000_000L)
+        } finally { channel.cancel(); CaptionDiagnosticJournal.clear() }
+    }
     @Test fun rejectedTranslationIsNotCachedAndDoesNotHideTheNextValidResult() = runBlocking {
         val channel = Channel<AudioWindow>(6)
         repeat(6) { channel.send(window(it * 2_000_000L)) }; channel.close()

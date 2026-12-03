@@ -25,6 +25,7 @@ internal object PolishCaptionWire {
         "DIRECT_REJECT" to Regex("reason=(input_limit|output_limit|no_eos|no_arabic|repetition)"),
         "VOSK_INPUT" to Regex("reason=flat_pcm,audio_ms=[0-9]{1,6}"),
         "DIRECT_CUE_AGE" to Regex("oldest_ms=[0-9]{1,6},queue_ms=[0-9]{1,6}"),
+        "DIRECT_FRESH_DROP" to Regex("count=[1-8],audio_ms=[0-9]{1,6}"),
         "DIRECT_SCHEDULE" to Regex("windows=[1-6],audio_ms=[0-9]{1,6},dropped=[0-9]{1,2}"),
         "DIRECT_CUES" to Regex("ready=[0-9]{1,2},stale=[0-9]{1,2},overflow=[0-9]{1,2}"),
         "DIRECT_STREAM" to Regex("windows=[1-6],resets=[1-6],segments=[0-6]"),
@@ -46,6 +47,7 @@ internal object PolishCaptionWire {
 
     private val groupSummary = Regex("n=[0-9]{1,9},audio_ms=[0-9]{1,12},wall_ms=[0-9]{1,12},ready=[0-9]{1,9}")
     private val summaryPatterns = mapOf(
+        "DIRECT_FRESH_TOTAL" to Regex("groups=[0-9]{1,9},windows=[0-9]{1,12},audio_ms=[0-9]{1,12}"),
         "DIRECT_SIGNAL_TOTAL" to Regex("skipped=[0-9]{1,9},audio_ms=[0-9]{1,12}"),
         "DIRECT_THREE_TOTAL" to groupSummary,
         "DIRECT_FOUR_TOTAL" to groupSummary,

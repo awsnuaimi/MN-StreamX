@@ -43,13 +43,15 @@ internal class DirectSpeechWindows(private val source: ReceiveChannel<AudioWindo
 
     data class Refreshed(val windows: List<AudioWindow>, val replaced: List<AudioWindow>)
 
-    /** In an overloaded trial, replace only an already unfinishable oldest window
-     * with a ready newer one. No waiting, no unbounded draining. */
-    fun refresh(group: List<AudioWindow>, canFinish: (List<AudioWindow>) -> Boolean): Refreshed {
+    /** Replace the oldest window with ready newer audio until the caller's
+     * admission/freshness condition holds. Never wait or exceed the pull budget. */
+    fun refresh(group: List<AudioWindow>, maxPulls: Int = CaptionAudioBuffer.DIRECT_CAPACITY,
+        canFinish: (List<AudioWindow>) -> Boolean): Refreshed {
+        require(maxPulls in 0..CaptionAudioBuffer.DIRECT_CAPACITY)
         if (group.isEmpty() || pending != null) return Refreshed(group, emptyList())
         val kept = group.toMutableList()
         val replaced = ArrayList<AudioWindow>()
-        repeat(CaptionAudioBuffer.DIRECT_CAPACITY) {
+        repeat(maxPulls) {
             if (canFinish(kept)) return Refreshed(kept, replaced)
             val next = source.tryReceive().getOrNull() ?: return Refreshed(kept, replaced)
             if (next.startUs < kept.last().startUs || next.samples.size !in 16_000..80_000 ||
@@ -79,6 +81,10 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         val latency = DirectLatencyPolicy()
         val groupPolicy = DirectGroupPolicy()
         val groupMeasurements = DirectGroupMeasurements()
+        val freshness = DirectFreshnessPolicy()
+        var freshGroups = 0L
+        var freshWindows = 0L
+        var freshAudioMs = 0L
         var timedAudioMs = 0L
         var preDroppedMs = 0L
         var groups = 0L
@@ -124,6 +130,8 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
             CaptionDiagnosticJournal.record("DIRECT_TRIAL_TOTAL", 0,
                 "target4=$targetFour,target6=$targetSix,full3=$fullThree,full4=$fullFour,full6=$fullSix")
             groupMeasurements.record()
+            CaptionDiagnosticJournal.record("DIRECT_FRESH_TOTAL", 0,
+                "groups=$freshGroups,windows=$freshWindows,audio_ms=$freshAudioMs")
         }
         totals()
         fun state(status: CaptionStatus, timing: CaptionTiming? = null) {
@@ -150,12 +158,28 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 val immediate = if (speechResident) queue.nextReady(targetWindows) else null
                 if (immediate == null && speechResident) releaseSpeech()
                 val initial = immediate ?: withTimeoutOrNull(12_000) { queue.next(targetWindows) }
-                val refreshed = if (initial != null && targetWindows > 3 && initial.size == targetWindows) {
+                val deadlineRefresh = if (initial != null && targetWindows > 3 && initial.size == targetWindows) {
                     queue.refresh(initial) { candidate ->
                         latency.admit(end(candidate.first()), input.positionUs,
                             groupPolicy.prediction(candidate.sumOf { it.durationMillis }))
                     }
                 } else DirectSpeechWindows.Refreshed(initial.orEmpty(), emptyList())
+                val latest = if (initial != null && freshness.overloaded) {
+                    queue.refresh(deadlineRefresh.windows,
+                        CaptionAudioBuffer.DIRECT_CAPACITY - deadlineRefresh.replaced.size) { candidate ->
+                        freshness.freshEnough(candidate.last(), input.positionUs)
+                    }
+                } else DirectSpeechWindows.Refreshed(deadlineRefresh.windows, emptyList())
+                if (latest.replaced.isNotEmpty()) {
+                    val skippedMs = latest.replaced.sumOf { it.durationMillis }
+                    freshGroups++
+                    freshWindows += latest.replaced.size
+                    freshAudioMs += skippedMs
+                    CaptionDiagnosticJournal.record("DIRECT_FRESH_DROP", 0,
+                        "count=${latest.replaced.size},audio_ms=$skippedMs")
+                }
+                val refreshed = DirectSpeechWindows.Refreshed(latest.windows,
+                    deadlineRefresh.replaced + latest.replaced)
                 val group = if (initial == null) null else refreshed.windows
                 if (group == null) {
                     timeline = emptyList()
@@ -186,7 +210,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 CaptionDiagnosticJournal.record("DIRECT_GROUP_POLICY", 0,
                     "target=$targetWindows,predict_ms=$forecast")
                 val dropped = refreshed.replaced.size + group.count { it.samples.isNotEmpty() } - usable.size
-                val predictedDrops = refreshed.replaced.size + eligible.size - usable.size
+                val predictedDrops = deadlineRefresh.replaced.size + eligible.size - usable.size
                 preDropped += dropped
                 groups++
                 if (predictedDrops > 0) CaptionDiagnosticJournal.record("DIRECT_PREDICT_DROP", 0, "count=$predictedDrops")
@@ -256,6 +280,8 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 repeat(staleBefore) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_or_oversize") }
                 if (fresh.isEmpty()) {
                     if (speechCompleted) speechOnlyGroups++
+                    if (speechCompleted) freshness.observe(usable.sumOf { it.durationMillis },
+                        (now() - started).coerceAtLeast(0))
                     staleTotal += staleBefore
                     totals()
                     continue
@@ -305,6 +331,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 CaptionDiagnosticJournal.record("CAPTION_LATENCY", timing.totalMillis,
                     "audio_ms=${timing.audioMillis},speech_ms=${timing.speechMillis},text_ms=${timing.translationMillis}")
                 completed++
+                freshness.observe(timing.audioMillis, timing.totalMillis)
                 if (usable.size == 3 && timing.audioMillis >= 5_400L) fullThree++
                 if (usable.size == 4 && timing.audioMillis >= 7_200L) fullFour++
                 if (usable.size == 6 && timing.audioMillis >= 10_800L) fullSix++
