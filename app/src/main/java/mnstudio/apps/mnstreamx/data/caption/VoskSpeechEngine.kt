@@ -23,6 +23,9 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     private var groupColdLoad = false
     private var groupFixedMillis = 0L
     private var groupDecodeMillis: Long? = null
+    private var flatGroups = 0L
+    private var flatAudioMs = 0L
+    override val hasResidentWorkingMemory get() = model != null || recognizer != null
     override val lastGroupDecodeMillis get() = groupDecodeMillis
     override val lastGroupFixedMillis: Long? get() = if (groupProfile && groupColdLoad) groupFixedMillis else null
     private fun clock() = System.nanoTime() / 1_000_000L
@@ -34,7 +37,21 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
             CaptionDiagnosticJournal.record("VOSK_PROFILE", elapsed, "stage=$stage")
         }
     }
-    init { load() }
+    // Polish can reject digitally flat input before allocating its native model.
+    // Keep the existing eager initialization of other language routes.
+    init { if (modelLanguage != "pl") load() }
+    internal fun prepareWorkingMemory() {
+        check(!cancelled.get())
+        load()
+    }
+    private fun recordFlatInput(audioMs: Long) {
+        flatGroups++
+        flatAudioMs += audioMs
+        CaptionDiagnosticJournal.record("VOSK_INPUT", 0, "reason=flat_pcm,audio_ms=$audioMs")
+        recordSignalTotals()
+    }
+    private fun recordSignalTotals() = CaptionDiagnosticJournal.record("DIRECT_SIGNAL_TOTAL", 0,
+        "skipped=$flatGroups,audio_ms=$flatAudioMs")
     private fun load(): Recognizer {
         recognizer?.let { return it }
         if (model == null) CaptionNativeCheckpoint.mark("VOSK_MODEL")
@@ -59,6 +76,11 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
     override suspend fun transcribe(samples: FloatArray, language: String): SpeechText {
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
         require(language == modelLanguage && samples.size <= 96000)
+        if (modelLanguage == "pl" && !VoskPcmSignal.present(samples)) {
+            val duration = samples.size * 1000L / 16000
+            recordFlatInput(duration)
+            return SpeechText(language, "", 0, duration)
+        }
         // Model restoration has its own cost after a low-RAM translation handoff.
         // The pipeline measures that cost in total latency and checks cue age.
         val voice = load()
@@ -79,11 +101,19 @@ internal class VoskSpeechEngine(private val folder: File, private val modelLangu
         }
     override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
         require(modelLanguage == "pl")
+        require(windows.size in 1..DirectGroupPolicy.MAX_WINDOWS &&
+            windows.sumOf { it.samples.size.toLong() } <= DirectGroupPolicy.MAX_SAMPLES &&
+            windows.all { it.samples.isNotEmpty() })
         currentCoroutineContext().ensureActive(); check(!cancelled.get())
         groupProfile = true
         groupColdLoad = model == null
         groupFixedMillis = 0L
         groupDecodeMillis = null
+        if (windows.none { VoskPcmSignal.present(it.samples) }) {
+            recordFlatInput(windows.sumOf { it.durationMillis })
+            return emptyList()
+        }
+        recordSignalTotals()
         beforeWindow() // admit cold allocation before loading
         val voice = load()
         CaptionNativeCheckpoint.mark("VOSK_DECODE")

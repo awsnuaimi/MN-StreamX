@@ -13,6 +13,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 class PolishCaptionPerformanceWireTest {
+    @Test fun phaseThirteenGateAndRejectionReasonsReachHostWithoutText() {
+        PolishCaptionWire.resetPerformance()
+        CaptionDiagnosticJournal.clear()
+        CaptionDiagnosticJournal.record("DIRECT_SIGNAL_TOTAL", 0, "skipped=3,audio_ms=12000")
+        CaptionDiagnosticJournal.record("VOSK_INPUT", 0, "reason=flat_pcm,audio_ms=4000")
+        CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=repetition")
+        CaptionDiagnosticJournal.record("DIRECT_CUE_AGE", 0, "oldest_ms=21000,queue_ms=2500")
+        CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=private_words")
+        val data = PolishCaptionWire.performance()
+        CaptionDiagnosticJournal.clear()
+        PolishCaptionWire.readPerformance(data)
+        assertEquals(listOf("DIRECT_SIGNAL_TOTAL | 0 ms | skipped=3,audio_ms=12000"),
+            CaptionDiagnosticJournal.summaries())
+        assertTrue(CaptionDiagnosticJournal.snapshot().contains("VOSK_INPUT | 0 ms | reason=flat_pcm,audio_ms=4000"))
+        assertTrue(CaptionDiagnosticJournal.snapshot().contains("DIRECT_REJECT | 0 ms | reason=repetition"))
+        assertTrue(CaptionDiagnosticJournal.snapshot().contains("DIRECT_CUE_AGE | 0 ms | oldest_ms=21000,queue_ms=2500"))
+        assertFalse(CaptionDiagnosticJournal.snapshot().any { it.contains("private_words") })
+    }
     @Before fun prepare() {
         PolishCaptionWire.resetPerformance()
         CaptionDiagnosticJournal.clear()

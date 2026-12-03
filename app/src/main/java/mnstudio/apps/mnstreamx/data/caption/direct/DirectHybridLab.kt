@@ -86,7 +86,8 @@ internal class DirectHybridLab(context: Context, private val folder: File,
 
     private fun openVoice(guard: Guard, projected: Boolean): VoskSpeechEngine {
         guard.check("vosk-load", DirectHybridPolicy.VOSK_RESERVE_MIB, projected)
-        return VoskSpeechEngine(vosk, "pl")
+        // Keep model loading outside speech_decode_ms for comparable lab timings.
+        return VoskSpeechEngine(vosk, "pl").also { it.prepareWorkingMemory() }
     }
 
     private fun speech(voice: VoskSpeechEngine, windows: List<AudioWindow>, guard: Guard): Work {

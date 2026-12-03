@@ -12,6 +12,76 @@ import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 
 class DirectSpeechSchedulerTest {
+    @Test fun rejectedTranslationIsNotCachedAndDoesNotHideTheNextValidResult() = runBlocking {
+        val channel = Channel<AudioWindow>(6)
+        repeat(6) { channel.send(window(it * 2_000_000L)) }; channel.close()
+        var groups = 0
+        var translations = 0
+        val published = mutableListOf<CaptionPipelineState>()
+        val voice = object : SpeechEngine, GroupedSpeechEngine {
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("Grouped only")
+            override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+                beforeWindow()
+                groups++
+                return listOf(TimedSpeech("powtórzone zdanie", windows.first().startUs,
+                    windows.last().startUs + 2_000_000))
+            }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val translator = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String = if (++translations == 1) "" else "نتيجة صالحة"
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 12_000_000L
+            override fun open() = error("Already open")
+        }
+        DirectSpeechScheduler { 1000L }.run(channel, input, voice, translator,
+            CaptionDevice { true }, { true }, published::add)
+        check(groups == 2 && translations == 2)
+        check(published.flatMap { it.cueSequence }.map { it.text } == listOf("نتيجة صالحة"))
+    }
+    @Test fun inputGateWithoutNativeStateDoesNotCountAsAWarmModel() = runBlocking {
+        CaptionDiagnosticJournal.clear()
+        val channel = Channel<AudioWindow>(6)
+        repeat(6) { channel.send(window(it * 2_000_000L)) }; channel.close()
+        var held = false
+        var groups = 0
+        var releases = 0
+        val voice = object : SpeechEngine, GroupedSpeechEngine {
+            override val hasResidentWorkingMemory get() = held
+            override suspend fun transcribe(samples: FloatArray, language: String): SpeechText = error("Grouped only")
+            override suspend fun transcribeGroup(windows: List<AudioWindow>, beforeWindow: () -> Unit): List<TimedSpeech> {
+                if (++groups == 1) return emptyList()
+                beforeWindow()
+                held = true
+                return listOf(TimedSpeech("dzień dobry", 6_000_000, 12_000_000))
+            }
+            override fun releaseWorkingMemory() { check(held); held = false; releases++ }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val translator = object : CaptionTranslator {
+            override suspend fun prepare(target: String, progress: (Int) -> Unit) = Unit
+            override suspend fun translate(text: String): String { check(!held); return "صباح الخير" }
+            override fun cancel() = Unit
+            override fun close() = Unit
+        }
+        val input = object : CaptionAudioInput {
+            override val positionUs = 12_000_000L
+            override fun open() = error("Already open")
+        }
+        try {
+            DirectSpeechScheduler { 1000L }.run(channel, input, voice, translator,
+                CaptionDevice { true }, { true }, {})
+            check(groups == 2 && releases == 1 && !held)
+            check(CaptionDiagnosticJournal.summaries().any { it.endsWith("warm=0,speech_only=1") })
+            check(CaptionDiagnosticJournal.snapshot().contains("DIRECT_CUE_AGE | 0 ms | oldest_ms=0,queue_ms=0"))
+        } finally { CaptionDiagnosticJournal.clear() }
+    }
     private fun window(start: Long, millis: Int = 2000) = AudioWindow(FloatArray(millis * 16), start)
 
     @Test fun noWaitForFutureAudio() = runBlocking {

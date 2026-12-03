@@ -207,7 +207,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                             if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
                             checkMemory(voice.memoryStage)
                         }
-                        speechResident = true
+                        speechResident = voice.hasResidentWorkingMemory
                         if (wasWarm) warmGroups++
                         voice.lastGroupDecodeMillis?.let { decode ->
                             voskGroups++
@@ -328,6 +328,13 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 }
                 val scheduled = DirectCueTimeline.append(timeline, cues, finished)
                 timeline = scheduled.cues
+                if (cues.size > scheduled.overflow && input.positionUs != Long.MIN_VALUE) {
+                    // Age at publication and extra reading-queue wait, not measured display latency.
+                    val oldest = cues.take(cues.size - scheduled.overflow)
+                        .maxOf { latency.ageMillis(it.endUs, input.positionUs).coerceAtMost(600_000L) }
+                    val queued = timeline.maxOf { (it.producedAtMillis - finished).coerceIn(0, 600_000L) }
+                    CaptionDiagnosticJournal.record("DIRECT_CUE_AGE", 0, "oldest_ms=$oldest,queue_ms=$queued")
+                }
                 groupMeasurements.observe(usable.size, timing.audioMillis, timing.totalMillis, cues.size - scheduled.overflow)
                 readyTotal += cues.size - scheduled.overflow
                 staleTotal += staleCount

@@ -22,7 +22,9 @@ internal object PolishCaptionWire {
     private var lastPerformance = emptyList<String>()
     private val performancePatterns = mapOf(
         "CAPTION_FAILURE" to Regex("(stage=(SPEECH|TRANSLATION|THROUGHPUT|LAG),type=deadline|type=(timeout|memory|oom|native_link|[A-Za-z][A-Za-z0-9]{0,30}(Exception|Error)))"),
-        "DIRECT_REJECT" to Regex("reason=(input_limit|output_limit|no_eos|no_arabic)"),
+        "DIRECT_REJECT" to Regex("reason=(input_limit|output_limit|no_eos|no_arabic|repetition)"),
+        "VOSK_INPUT" to Regex("reason=flat_pcm,audio_ms=[0-9]{1,6}"),
+        "DIRECT_CUE_AGE" to Regex("oldest_ms=[0-9]{1,6},queue_ms=[0-9]{1,6}"),
         "DIRECT_SCHEDULE" to Regex("windows=[1-6],audio_ms=[0-9]{1,6},dropped=[0-9]{1,2}"),
         "DIRECT_CUES" to Regex("ready=[0-9]{1,2},stale=[0-9]{1,2},overflow=[0-9]{1,2}"),
         "DIRECT_STREAM" to Regex("windows=[1-6],resets=[1-6],segments=[0-6]"),
@@ -44,6 +46,7 @@ internal object PolishCaptionWire {
 
     private val groupSummary = Regex("n=[0-9]{1,9},audio_ms=[0-9]{1,12},wall_ms=[0-9]{1,12},ready=[0-9]{1,9}")
     private val summaryPatterns = mapOf(
+        "DIRECT_SIGNAL_TOTAL" to Regex("skipped=[0-9]{1,9},audio_ms=[0-9]{1,12}"),
         "DIRECT_THREE_TOTAL" to groupSummary,
         "DIRECT_FOUR_TOTAL" to groupSummary,
         "DIRECT_SIX_TOTAL" to groupSummary,

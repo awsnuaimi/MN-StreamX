@@ -24,6 +24,8 @@ internal class DirectLabEngine(private val folder: File,
         var first: OrtSession.Result? = null
         var past: OrtSession.Result? = null
         var ended = false
+        val repetition = MarianGreedySelection.RepetitionGuard()
+        val complete get() = ended || repetition.rejected
         override fun close() {
             try { if (past !== first) past?.close() } finally {
                 try { first?.close() } finally {
@@ -59,8 +61,11 @@ internal class DirectLabEngine(private val folder: File,
             if (first) state.first = result
             state.past = result
             if (old != null && old !== state.first) old.close()
-            val token = MarianGreedySelection.next(value(result, "logits").floatBuffer,
+            val choice = MarianGreedySelection.choose(value(result, "logits").floatBuffer,
                 config.vocabulary, config.pad, config.start, state.history)
+            state.repetition.observe(choice)
+            if (state.repetition.rejected) return@use
+            val token = choice.token
             if (token == config.eos) state.ended = true else state.history.add(token)
         }
     }
@@ -89,6 +94,11 @@ internal class DirectLabEngine(private val folder: File,
                 }
             }
             fun finish(index: Int, state: State) {
+                if (state.repetition.rejected) {
+                    if (onRejected == null) error("Repeated decoder substitutions")
+                    onRejected(index, "repetition")
+                    return
+                }
                 if (!state.ended) {
                     if (onRejected == null) error("Decoder token limit without EOS")
                     onRejected(index, "no_eos")
@@ -102,10 +112,10 @@ internal class DirectLabEngine(private val folder: File,
                 }
                 delivered(index, translated, (System.nanoTime() - began) / 1_000_000L)
             }
-            if (states.any { !it.ended }) {
+            if (states.any { !it.complete }) {
                 open("decoder_with_past_model.onnx", 192).use { decoder ->
                     for ((index, state) in states.withIndex()) {
-                        while (!state.ended && state.history.size < state.limit) step(decoder.session, state, false)
+                        while (!state.complete && state.history.size < state.limit) step(decoder.session, state, false)
                         finish(index, state)
                     }
                 }
