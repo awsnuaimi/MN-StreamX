@@ -1,0 +1,168 @@
+name: Repair Phase 12 test placement (one-time)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+
+      - name: Locate and repair misplaced test
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+          import subprocess
+
+          production = Path("app/src/main/java/mnstudio/apps/mnstreamx/domain/caption/DirectGroupMeasurements.kt")
+          test = Path("app/src/test/java/mnstudio/apps/mnstreamx/domain/caption/DirectGroupMeasurementsTest.kt")
+          expected_production = """package mnstudio.apps.mnstreamx.domain.caption
+
+          /** Only completed, full-sized groups. Rates are weighted by actual audio duration. */
+          internal class DirectGroupMeasurements {
+              data class Measurement(val count: Long = 0, val audioMs: Long = 0,
+                  val wallMs: Long = 0, val ready: Long = 0)
+              private val values = mutableMapOf(3 to Measurement(), 4 to Measurement(), 6 to Measurement())
+              fun observe(windows: Int, audioMs: Long, wallMs: Long, ready: Int) {
+                  val previous = values[windows] ?: return
+                  if (audioMs !in windows * 1_800L..windows * 2_000L || wallMs <= 0 || ready < 0) return
+                  values[windows] = Measurement(previous.count + 1, previous.audioMs + audioMs,
+                      previous.wallMs + wallMs, previous.ready + ready)
+              }
+              fun snapshot(windows: Int): Measurement = values.getValue(windows)
+              fun record() {
+                  for ((size, name) in listOf(3 to "THREE", 4 to "FOUR", 6 to "SIX")) {
+                      val row = snapshot(size)
+                      CaptionDiagnosticJournal.record("DIRECT_${name}_TOTAL", 0,
+                          "n=${row.count},audio_ms=${row.audioMs},wall_ms=${row.wallMs},ready=${row.ready}")
+                  }
+              }
+          }
+          """
+          expected_test = """package mnstudio.apps.mnstreamx.domain.caption
+
+          import org.junit.Test
+
+          class DirectGroupMeasurementsTest {
+              @Test fun recordsOnlyFullSizedCompletedGroups() {
+                  val metrics = DirectGroupMeasurements()
+                  metrics.observe(3, 6000, 15000, 2)
+                  metrics.observe(4, 8000, 17000, 3)
+                  metrics.observe(6, 12000, 22000, 4)
+                  metrics.observe(3, 2000, 4000, 1)
+                  metrics.observe(2, 4000, 6000, 1)
+                  metrics.observe(6, 12000, 0, 1)
+                  check(metrics.snapshot(3) == DirectGroupMeasurements.Measurement(1, 6000, 15000, 2))
+                  check(metrics.snapshot(4) == DirectGroupMeasurements.Measurement(1, 8000, 17000, 3))
+                  check(metrics.snapshot(6) == DirectGroupMeasurements.Measurement(1, 12000, 22000, 4))
+              }
+              @Test fun usesWeightedAudioAndWallTotals() {
+                  val metrics = DirectGroupMeasurements()
+                  metrics.observe(4, 8000, 17000, 3)
+                  metrics.observe(4, 7400, 19000, 0)
+                  check(metrics.snapshot(4) == DirectGroupMeasurements.Measurement(2, 15400, 36000, 3))
+              }
+              @Test fun allSizeSummariesSurviveJournalRotation() {
+                  CaptionDiagnosticJournal.clear()
+                  try {
+                      val metrics = DirectGroupMeasurements()
+                      metrics.observe(3, 6000, 15000, 2)
+                      metrics.record()
+                      repeat(120) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=speech_empty") }
+                      check(CaptionDiagnosticJournal.summaries().size == 3)
+                      check(CaptionDiagnosticJournal.summaries().any { it ==
+                          "DIRECT_THREE_TOTAL | 0 ms | n=1,audio_ms=6000,wall_ms=15000,ready=2" })
+                  } finally { CaptionDiagnosticJournal.clear() }
+              }
+              @Test fun distinguishesActiveClosingAndFailedSendSamples() {
+                  val accounting = CaptionAudioAccounting()
+                  val one = AudioWindow(FloatArray(16000), 0)
+                  val two = AudioWindow(FloatArray(32000), 1_000_000)
+                  val three = AudioWindow(FloatArray(48000), 3_000_000)
+                  listOf(one, two, three).forEach(accounting::receive)
+                  accounting.undelivered(one)
+                  accounting.sendFailed(two)
+                  accounting.beginClosing()
+                  accounting.undelivered(three)
+                  check(accounting.snapshot() == CaptionAudioAccounting.Snapshot(3, 6000, 3, 6000))
+                  check(accounting.discardSnapshot() == CaptionAudioAccounting.Discard(1000, 3000, 2000))
+              }
+          }
+          """
+
+          def compact(text):
+              return re.sub(r"\s+", "", text)
+
+          def tracked_sources():
+              raw = subprocess.check_output(["git", "ls-files", "-z", "--", "app/src"])
+              return [Path(name) for name in raw.decode().split("\0") if name.endswith((".kt", ".java"))]
+
+          pattern = re.compile(r"\bclass\s+DirectGroupMeasurementsTest\b")
+          wrong = []
+          for path in tracked_sources():
+              content = path.read_text(encoding="utf-8-sig")
+              if path == test:
+                  continue
+              if not pattern.search(content):
+                  continue
+              print(f"Found extra test declaration: {path}")
+              if compact(content) != compact(expected_test):
+                  raise SystemExit(f"Unexpected contents in {path}; refusing to remove or overwrite it. Send this log.")
+              if path != production and path.name != test.name:
+                  raise SystemExit(f"Unexpected filename: {path}; send this log.")
+              wrong.append(path)
+
+          if production.exists() and production not in wrong:
+              if not re.search(r"\bclass\s+DirectGroupMeasurements\b", production.read_text(encoding="utf-8-sig")):
+                  raise SystemExit(f"Unexpected production contents: {production}; send this log.")
+
+          if not production.exists() or production in wrong:
+              production.parent.mkdir(parents=True, exist_ok=True)
+              production.write_text(expected_production, encoding="utf-8")
+              print(f"Restored production class: {production}")
+              subprocess.run(["git", "add", "--", str(production)], check=True)
+
+          for path in wrong:
+              if path != production:
+                  subprocess.run(["git", "rm", "--", str(path)], check=True)
+
+          if not test.exists() or test.read_text(encoding="utf-8-sig") != expected_test:
+              test.parent.mkdir(parents=True, exist_ok=True)
+              test.write_text(expected_test, encoding="utf-8")
+              subprocess.run(["git", "add", "--", str(test)], check=True)
+
+          matches = [path for path in tracked_sources() if pattern.search(path.read_text(encoding="utf-8-sig"))]
+          if matches != [test]:
+              raise SystemExit(f"Verification failed: {matches}")
+          print(f"Verified only test declaration: {test}")
+          print(f"Verified production class: {production}")
+          PYTHON
+
+      - name: Commit only the repaired files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --cached --check
+          git diff --cached --name-status
+          if git diff --cached --quiet; then
+            echo 'No misplaced test found in tracked app/src sources on this revision.'
+            echo 'Check the commit SHA against the failed Build APK run.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'fix: restore Phase 12 unit test source placement'
+          git push origin HEAD:main
