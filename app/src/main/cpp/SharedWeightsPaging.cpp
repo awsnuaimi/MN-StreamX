@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <sys/mman.h>
 #include <unistd.h>
