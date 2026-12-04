@@ -15,7 +15,7 @@ class DirectLivePolicyTest {
         val words = (1..55).map { "słowo$it" }
         val chunks = DirectLivePolicy.chunks(words.joinToString("  "))
         assertEquals(words, chunks.flatMap { it.split(' ') })
-        assertTrue(chunks.all { it.length <= 100 && it.split(' ').size <= 12 })
+        assertEquals(1, chunks.size)
     }
 
     @Test fun preservesSentenceBoundaries() {
@@ -36,12 +36,23 @@ class DirectLivePolicyTest {
 
     @Test fun oversizedInputsFailRatherThanTruncating() {
         assertTrue(runCatching { DirectLivePolicy.chunks("a".repeat(2001)) }.isFailure)
-        assertTrue(runCatching { DirectLivePolicy.chunks("a".repeat(101)) }.isFailure)
+        assertEquals(listOf("a".repeat(101)), DirectLivePolicy.chunks("a".repeat(101)))
     }
     @Test fun recognizerBoundariesAreNotFlattenedIntoOneSentence() {
         assertEquals(listOf("nie wiem", "tak wrócę"), DirectLivePolicy.chunks("nie wiem\ntak wrócę"))
         assertEquals(listOf("nie wiem", "tak wrócę"), DirectLivePolicy.chunks("nie wiem\r\n\r\ntak wrócę"))
         assertEquals(listOf("nie wiem co się stało"), DirectLivePolicy.chunks("nie wiem   co się stało"))
+    }
+
+    @Test fun subjectAndVerbStayTogetherBeyondTheOldTwelveWordBoundary() {
+        val text = "Jutro po śniadaniu w naszym nowym dużym budynku szkolnym moja kochana mama znajdzie salę."
+        assertEquals(listOf(text), DirectLivePolicy.chunks(text))
+    }
+
+    @Test fun longGrammaticalContextsAreNotCutAtOneHundredCharacters() {
+        val text = "Moja starsza siostra pojechała dzisiaj do naszego starego domu rodzinnego i opowiedziała nam całą historię."
+        assertTrue(text.length > 100)
+        assertEquals(listOf(text), DirectLivePolicy.chunks(text))
     }
 
 }

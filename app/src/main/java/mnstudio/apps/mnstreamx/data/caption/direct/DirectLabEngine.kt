@@ -23,7 +23,7 @@ internal class DirectLabEngine(private val folder: File,
     private val env = OrtEnvironment.getEnvironment()
     private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX, compact)
 
-    private class State(val limit: Int, val mask: OnnxTensor) : AutoCloseable {
+    private class State(val index: Int, val limit: Int, val mask: OnnxTensor) : AutoCloseable {
         val history = ArrayList<Long>()
         var encoded: OrtSession.Result? = null
         var first: OrtSession.Result? = null
@@ -80,13 +80,20 @@ internal class DirectLabEngine(private val folder: File,
         delivered: (Int, String, Long) -> Unit) {
         require(texts.size in 1..DirectLabPolicy.MAX_GROUP)
         val began = System.nanoTime()
+        // Tokenize complete inputs before opening any graph. An over-budget
+        // utterance is rejected independently, never truncated into a new meaning.
+        val inputs = DirectTextInputs.prepare(texts, { text ->
+            checkpoint("tokenize", 0)
+            codec.encode(text)
+        }, onRejected)
+        if (inputs.isEmpty()) { checkpoint("group-released", 0); return }
         val states = ArrayList<State>()
         try {
             open("encoder_model.onnx", 144).use { encoder ->
-                for (text in texts) {
+                for (prepared in inputs) {
                     checkpoint("encode", 24)
-                    val ids = codec.encode(text)
-                    val state = State(DirectLabPolicy.tokenLimit(ids.size), tensor(LongArray(ids.size) { 1 }))
+                    val ids = prepared.ids
+                    val state = State(prepared.index, DirectLabPolicy.tokenLimit(ids.size), tensor(LongArray(ids.size) { 1 }))
                     states.add(state)
                     tensor(ids).use { input ->
                         state.encoded = encoder.session.run(mapOf("input_ids" to input, "attention_mask" to state.mask))
@@ -120,12 +127,12 @@ internal class DirectLabEngine(private val folder: File,
             }
             if (states.any { !it.complete }) {
                 open("decoder_with_past_model.onnx", 192).use { decoder ->
-                    for ((index, state) in states.withIndex()) {
+                    for (state in states) {
                         while (!state.complete && state.history.size < state.limit) step(decoder.session, state, false)
-                        finish(index, state)
+                        finish(state.index, state)
                     }
                 }
-            } else states.forEachIndexed(::finish)
+            } else states.forEach { finish(it.index, it) }
         } finally {
             // Every state is independently owned. Close all even when one close fails.
             var failure: Exception? = null
