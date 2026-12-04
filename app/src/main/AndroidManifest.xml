@@ -63,6 +63,12 @@
             android:process=":polish_captions" />
 
         <activity
+            android:name=".data.caption.root.RootCaptionLabActivity"
+            android:exported="false"
+            android:process=":caption_root_lab"
+            android:taskAffinity="${applicationId}.caption_root_lab"
+            android:theme="@style/Theme.IPTVPlayer" />
+        <activity
             android:name=".data.caption.direct.DirectLabActivity"
             android:exported="false"
             android:process=":direct_lab"

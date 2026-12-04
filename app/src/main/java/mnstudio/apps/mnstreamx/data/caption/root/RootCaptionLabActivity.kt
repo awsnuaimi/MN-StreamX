@@ -1,0 +1,160 @@
+package mnstudio.apps.mnstreamx.data.caption.root
+
+import android.app.Activity
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.util.AtomicFile
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabPolicy
+import mnstudio.apps.mnstreamx.diagnostics.DiagnosticSharing
+import mnstudio.apps.mnstreamx.domain.caption.CaptionStorageCoordinator
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** One run per isolated process so native high-water marks cannot contaminate the next mode. */
+class RootCaptionLabActivity : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+    private val sampler = Executors.newSingleThreadScheduledExecutor()
+    private val choices = mutableListOf<Button>()
+    private lateinit var status: TextView
+    private lateinit var shareButton: Button
+    private lateinit var closeButton: Button
+    private var busy = false
+    private var ran = false
+    private var data: JSONObject? = null
+    private var guard: RootLabGuard? = null
+    private val root by lazy { noBackupFilesDir.resolve("root-caption-lab") }
+    private val report by lazy { AtomicFile(root.resolve("latest.json")) }
+    private val tree by lazy { CaptionStorageCoordinator(noBackupFilesDir.resolve("caption-models.lock")) }
+    private val timeout = Runnable { terminate("deadline") }
+    private val marker by lazy { AtomicFile(root.resolve("stopped.txt")) }
+    private fun readReport(): JSONObject {
+        val value = JSONObject(String(report.readFully(), Charsets.UTF_8))
+        if (marker.baseFile.isFile) value.put("status", "stopped").put("stop_reason", String(marker.readFully(), Charsets.UTF_8))
+        if (value.optString("status") == "running") value.put("status", "stopped").put("stop_reason", "previous-process-ended")
+        return value
+    }
+    private fun ensureProcess() {
+        check(android.app.Application.getProcessName() == "$packageName:caption_root_lab") { "isolated-process-required" }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState); ensureProcess()
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
+        val scroll = ScrollView(this).apply { addView(column) }; setContentView(scroll)
+        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Keine Live-Wiedergabe starten.\n384 MiB RSS-Testgrenze; keine Änderung der Übersetzungsgewichte." }
+        column.addView(status)
+        for ((label, mode) in listOf("1. Gemeinsamen Gewichtsspeicher vorbereiten" to "prepare",
+            "2. Seriellen Vergleich testen" to "serial-control", "3. Neuen Übersetzungskern testen" to "resident-control",
+            "4. Kontinuierliche Sprache + Übersetzung testen" to "continuous-speech")) {
+            val button = Button(this).apply { text = label; setOnClickListener { start(mode) } }
+            choices += button; column.addView(button)
+        }
+        shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
+        column.addView(shareButton)
+        closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }
+        column.addView(closeButton)
+        choices.first().requestFocus()
+        if (report.baseFile.isFile) runCatching { readReport() }.getOrNull()?.let { old ->
+            status.append("\nLetzter Versuch: ${old.optString("mode")} · ${old.optString("status")} · ${old.optString("stop_reason")}")
+        }
+    }
+    private fun save() {
+        val value = data ?: return
+        synchronized(value) {
+            check(root.isDirectory || root.mkdirs())
+            val stream = report.startWrite()
+            try { stream.write(value.toString(2).toByteArray(Charsets.UTF_8)); report.finishWrite(stream) }
+            catch (e: Throwable) { report.failWrite(stream); throw e }
+        }
+    }
+    private fun start(mode: String) {
+        if (busy || ran) return
+        if (!started.compareAndSet(false, true)) { status.append("\nBitte schließen und erneut öffnen."); return }
+        busy = true; ran = true; choices.forEach { it.isEnabled = false }
+        shareButton.isEnabled = false; closeButton.requestFocus()
+        status.text = "Versuch läuft: $mode\nBitte warten. Schließen beendet nur diesen Versuchsprozess."
+        data = JSONObject().put("schema", 1).put("kind", "root-caption-lab").put("mode", mode)
+            .put("revision", DirectLabPolicy.REVISION).put("status", "running")
+            .put("rss_limit_kib", 393216).put("playback_tested", false).put("live_audio_tested", false)
+            .put("weights_changed", false).put("fresh_process", true)
+        marker.delete()
+        save()
+        main.postDelayed(timeout, 240000)
+        val current = RootLabGuard(this, checkNotNull(data), ::save); guard = current
+        val sampling = sampler.scheduleAtFixedRate({ current.poll() }, 100, 100, TimeUnit.MILLISECONDS)
+        worker.execute {
+            var locked = false
+            try {
+                check(tree.beginMaintenance()) { "stop-captions-before-testing" }; locked = true
+                RootCaptionExperiment(this, noBackupFilesDir.resolve("direct-lab/phase5-model"),
+                    root.resolve("shared-v1"), checkNotNull(data), current).run(mode)
+                synchronized(checkNotNull(data)) { data!!.put("status", "completed") }
+            } catch (e: Throwable) {
+                synchronized(checkNotNull(data)) {
+                    data!!.put("status", "stopped").put("stop_reason", safeReason(e))
+                }
+            } finally {
+                sampling.cancel(false)
+                // A poll may still be saving the report; guard owns synchronization.
+                current.finish(); guard = null
+                if (locked) tree.endMaintenance()
+                save()
+                // Keep fixed-text controls for automatic parity checking in the next fresh process.
+                runCatching {
+                    val archive = AtomicFile(root.resolve("$mode.json")); val stream = archive.startWrite()
+                    try { stream.write(report.readFully()); archive.finishWrite(stream) }
+                    catch (e: Throwable) { archive.failWrite(stream); throw e }
+                }
+                main.post {
+                    main.removeCallbacks(timeout); busy = false
+                    shareButton.isEnabled = true; shareButton.requestFocus()
+                    val value = checkNotNull(data)
+                    status.text = "${value.optString("status")} · ${value.optString("stop_reason")}\nRSS: ${value.optLong("peak_sampled_rss_kib") / 1024} MiB\nInitialisierung: ${value.optLong("initialization_ms")} ms\nÜbersetzung: ${value.optLong("translation_ms")} ms\nBericht teilen, danach schließen und für den nächsten Test erneut öffnen."
+                }
+            }
+        }
+    }
+    private fun safeReason(error: Throwable): String {
+        val allowed = setOf("rss-limit", "projected-rss", "system-memory", "invalid-memory", "deadline", "cancelled",
+            "guard-stopped", "translation-worker-stopped", "prepare-root-store-first", "install-polish-voice-first",
+            "page-eviction-unavailable", "initializer-copy-refused", "run-controls-first", "control-output-mismatch", "stop-captions-before-testing", "insufficient-storage")
+        return error.message?.takeIf { it in allowed } ?: error.javaClass.simpleName
+    }
+    private fun share() {
+        if (busy || !report.baseFile.isFile) return
+        try {
+            val directory = File(cacheDir, "diagnostic-reports").apply { mkdirs() }
+            val file = directory.resolve("mnstreamx-diagnostics-root.txt")
+            file.writeText(readReport().toString(2), Charsets.UTF_8)
+            startActivity(DiagnosticSharing(this).intent(file, "Untertitelkern – Versuchsbericht"))
+        } catch (_: Exception) { status.append("\nBericht konnte nicht geteilt werden.") }
+    }
+    private fun terminate(reason: String) {
+        ensureProcess()
+        if (busy) runCatching {
+            // Independent marker: do not wait on a worker/guard lock in a hung native call.
+            val stream = marker.startWrite()
+            try { stream.write(reason.toByteArray(Charsets.UTF_8)); marker.finishWrite(stream) }
+            catch (e: Throwable) { marker.failWrite(stream); throw e }
+        }
+        finishAndRemoveTask(); Process.killProcess(Process.myPid())
+    }
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() = terminate("cancelled")
+    override fun onDestroy() {
+        main.removeCallbacks(timeout)
+        // Native calls cannot be safely interrupted/released concurrently. Kill only this process.
+        if (busy) terminate("cancelled")
+        worker.shutdownNow(); sampler.shutdownNow()
+        super.onDestroy()
+    }
+    companion object { private val started = java.util.concurrent.atomic.AtomicBoolean() }
+}

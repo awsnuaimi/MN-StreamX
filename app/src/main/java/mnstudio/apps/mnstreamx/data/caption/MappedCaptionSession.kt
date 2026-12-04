@@ -5,8 +5,8 @@ import ai.onnxruntime.OrtSession
 import java.io.File
 
 /** ORT owns the external-data mappings and releases them when its session closes. */
-internal class MappedCaptionSession private constructor(val session: OrtSession,
-    private val options: OrtSession.SessionOptions) : AutoCloseable {
+internal class MappedCaptionSession private constructor(override val session: OrtSession,
+    private val options: OrtSession.SessionOptions) : CaptionGraphSession {
     private var closed = false
     override fun close() {
         if (closed) return

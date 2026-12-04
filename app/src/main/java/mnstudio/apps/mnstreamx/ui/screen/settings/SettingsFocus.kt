@@ -18,7 +18,7 @@ internal class SettingsFocusBinding(val focus: ContextFocus, val context: String
             "settings-advanced", "settings-logos", "settings-sidebar-side", "settings-sidebar-expanded", "settings-browse-restore",
             "settings-open-subscriptions", "settings-open-profiles", "settings-open-player", "startup-toggle", "startup-retry",
             "adaptive-toggle", "adaptive-reset", "adaptive-retry",
-            "settings-open-captions", "settings-direct-lab", "settings-open-parental", "settings-open-backup", "storage-refresh", "storage-delete",
+            "settings-open-captions", "settings-direct-lab", "settings-root-lab", "settings-open-parental", "settings-open-backup", "storage-refresh", "storage-delete",
             "update-action", "update-cancel", "update-install", "settings-github-files", "settings-open-diagnostics")
     }
 }

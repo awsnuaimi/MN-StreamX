@@ -5,18 +5,23 @@ import ai.onnxruntime.OnnxTensorLike
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import mnstudio.apps.mnstreamx.data.caption.MappedCaptionSession
+import mnstudio.apps.mnstreamx.data.caption.CaptionGraphSession
+import mnstudio.apps.mnstreamx.data.caption.root.RootResidentRuntime
+import mnstudio.apps.mnstreamx.data.caption.root.CompactCaptionVocabulary
 import mnstudio.apps.mnstreamx.data.caption.MarianGreedySelection
 import mnstudio.apps.mnstreamx.data.caption.MarianModelConfig
 import mnstudio.apps.mnstreamx.data.caption.MarianTokenizer
 import java.io.File
 import java.nio.LongBuffer
 
-/** Split Group 3: one graph session at a time, independent histories and cache owners. */
+/** Independent histories and cache owners; graph lifetime comes from the serial or resident owner. */
 internal class DirectLabEngine(private val folder: File,
+    private val resident: RootResidentRuntime?, compact: CompactCaptionVocabulary?,
     private val checkpoint: (String, Long) -> Unit) : AutoCloseable {
+    constructor(folder: File, checkpoint: (String, Long) -> Unit) : this(folder, null, null, checkpoint)
     private val config = MarianModelConfig.read(folder)
     private val env = OrtEnvironment.getEnvironment()
-    private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX)
+    private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX, compact)
 
     private class State(val limit: Int, val mask: OnnxTensor) : AutoCloseable {
         val history = ArrayList<Long>()
@@ -40,7 +45,8 @@ internal class DirectLabEngine(private val folder: File,
         IllegalStateException("Missing ONNX output: $name")
     } as OnnxTensor
 
-    private fun open(name: String, extra: Long): MappedCaptionSession {
+    private fun open(name: String, extra: Long): CaptionGraphSession {
+        resident?.let { return it.acquire(name) }
         checkpoint("load:$name", extra)
         // Existing app ARMv7 conservative profile: no graph optimizers, one thread, no prepacking.
         return MappedCaptionSession.open(env, folder.resolve(name))

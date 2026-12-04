@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import mnstudio.apps.mnstreamx.BuildConfig
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabActivity
+import mnstudio.apps.mnstreamx.data.caption.root.RootCaptionLabActivity
 import mnstudio.apps.mnstreamx.domain.parental.ParentalSection
 import mnstudio.apps.mnstreamx.ui.screen.parental.LocalParentalSession
 import mnstudio.apps.mnstreamx.R
@@ -63,6 +64,12 @@ internal fun SettingsSection(category: SettingsCategory, labels: SettingsLabels,
                 text("اختبار مستقل للبولندية والعربية، دون تشغيل البث", "Standalone Polish to Arabic test; no playback", "Separater PL-AR-Test ohne Wiedergabe"),
                 category = category, modifier = Modifier.testTag("settings-direct-lab"), focusKey = "settings-direct-lab") {
                 if (access.state.allows(ParentalSection.SETTINGS)) context.startActivity(Intent(context, DirectLabActivity::class.java))
+                else access.model?.requestPin()
+            }
+            SettingsActionRow(text("اختبار محرك الترجمة الجديد", "Test new caption engine", "Neuen Untertitelkern testen"),
+                text("اختبار مستقل للذاكرة والكلام المتواصل، دون بث", "Isolated shared-memory and continuous-speech test", "Separater Speicher- und Sprachtest ohne Wiedergabe"),
+                category = category, modifier = Modifier.testTag("settings-root-lab"), focusKey = "settings-root-lab") {
+                if (access.state.allows(ParentalSection.SETTINGS)) context.startActivity(Intent(context, RootCaptionLabActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 else access.model?.requestPin()
             }
         }
