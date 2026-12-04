@@ -43,7 +43,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 controls(engine, samples)
             }
         } else {
-            require(mode in setOf("resident-control", "continuous-speech"))
+            require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE))
             check(derived.isDirectory) { "prepare-root-store-first" }
             RootResidentRuntime(derived, { guard.check(it) }).use { resident ->
                 CompactCaptionVocabulary(derived.resolve("vocab.bin"), 65001).use { vocabulary ->
@@ -148,6 +148,10 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 done.set(true)
                 // Never close Vosk, shared tensors, or sessions while a native worker still runs.
                 try { await(future) } finally { worker.shutdown() }
+                val combined = (clock() - timeline).coerceAtLeast(0L)
+                result("combined_wall_ms", combined)
+                val audioMillis = synchronized(report) { report.optLong("audio_ms") }
+                if (audioMillis > 0) result("combined_rtf", combined.toDouble() / audioMillis)
                 val speechStart = synchronized(report) { report.optLong("speech_start_ms") } + timeline
                 val speechEnd = synchronized(report) { report.optLong("speech_end_ms") } + timeline
                 result("translation_ms", intervals.sumOf { it.second - it.first })

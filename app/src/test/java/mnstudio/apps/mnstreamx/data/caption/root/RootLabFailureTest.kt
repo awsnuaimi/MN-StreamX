@@ -9,6 +9,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class RootLabFailureTest {
+    @Test fun wrappedProportionalMemoryLimitsRemainContentFree() {
+        assertEquals("projected-pss", RootLabFailure.reason(ExecutionException(IllegalStateException("projected-pss"))))
+        assertEquals("pss-limit", RootLabFailure.reason(ExecutionException(IllegalStateException("pss-limit"))))
+    }
     @Test fun directAdmissionReasonIsPreserved() {
         assertEquals("projected-rss", RootLabFailure.reason(IllegalStateException("projected-rss")))
     }

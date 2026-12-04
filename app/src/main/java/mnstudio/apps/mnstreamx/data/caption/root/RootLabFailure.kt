@@ -7,7 +7,7 @@ import java.util.IdentityHashMap
  * Unrecognized exception messages are never included in the exported report. */
 internal object RootLabFailure {
     private const val MAX_CAUSES = 8
-    private val allowed = setOf("rss-limit", "projected-rss", "system-memory", "invalid-memory", "deadline", "cancelled",
+    private val allowed = setOf("rss-limit", "projected-rss", "pss-limit", "projected-pss", "system-memory", "invalid-memory", "deadline", "cancelled",
         "guard-stopped", "translation-worker-stopped", "prepare-root-store-first", "install-polish-voice-first",
         "page-eviction-unavailable", "initializer-copy-refused", "run-controls-first", "control-output-mismatch",
         "stop-captions-before-testing", "insufficient-storage")

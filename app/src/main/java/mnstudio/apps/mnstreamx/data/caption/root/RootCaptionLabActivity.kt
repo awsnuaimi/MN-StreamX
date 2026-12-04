@@ -49,11 +49,12 @@ class RootCaptionLabActivity : Activity() {
         super.onCreate(savedInstanceState); ensureProcess()
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
         val scroll = ScrollView(this).apply { addView(column) }; setContentView(scroll)
-        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Keine Live-Wiedergabe starten.\n384 MiB RSS-Testgrenze; keine Änderung der Übersetzungsgewichte." }
+        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Keine Live-Wiedergabe starten.\nTests 1–4: 384 MiB RSS. Test 5: 448 MiB RSS und 352 MiB PSS. Test 5 erhöht die RSS-Grenze nur für diesen Versuch." }
         column.addView(status)
         for ((label, mode) in listOf("1. Gemeinsamen Gewichtsspeicher vorbereiten" to "prepare",
             "2. Seriellen Vergleich testen" to "serial-control", "3. Neuen Übersetzungskern testen" to "resident-control",
-            "4. Kontinuierliche Sprache + Übersetzung testen" to "continuous-speech")) {
+            "4. Kontinuierliche Sprache + Übersetzung testen" to "continuous-speech",
+            "5. Sprache + Übersetzung · RSS/PSS-Test" to RootLabMemoryProfile.BUDGETED_MODE)) {
             val button = Button(this).apply { text = label; setOnClickListener { start(mode) } }
             choices += button; column.addView(button)
         }
@@ -81,10 +82,13 @@ class RootCaptionLabActivity : Activity() {
         busy = true; ran = true; choices.forEach { it.isEnabled = false }
         shareButton.isEnabled = false; closeButton.requestFocus()
         status.text = "Versuch läuft: $mode\nBitte warten. Schließen beendet nur diesen Versuchsprozess."
+        val limits = RootLabMemoryProfile.forMode(mode)
         data = JSONObject().put("schema", 1).put("kind", "root-caption-lab").put("mode", mode)
             .put("revision", DirectLabPolicy.REVISION).put("status", "running")
-            .put("rss_limit_kib", 393216).put("playback_tested", false).put("live_audio_tested", false)
+            .put("rss_limit_kib", limits.rssKiB).put("memory_profile", limits.name)
+            .put("playback_tested", false).put("live_audio_tested", false)
             .put("weights_changed", false).put("fresh_process", true)
+        limits.pssKiB?.let { data!!.put("pss_limit_kib", it) }
         marker.delete()
         save()
         main.postDelayed(timeout, 240000)
@@ -117,7 +121,8 @@ class RootCaptionLabActivity : Activity() {
                     main.removeCallbacks(timeout); busy = false
                     shareButton.isEnabled = true; shareButton.requestFocus()
                     val value = checkNotNull(data)
-                    status.text = "${value.optString("status")} · ${value.optString("stop_reason")}\nRSS: ${value.optLong("peak_sampled_rss_kib") / 1024} MiB\nInitialisierung: ${value.optLong("initialization_ms")} ms\nÜbersetzung: ${value.optLong("translation_ms")} ms\nBericht teilen, danach schließen und für den nächsten Test erneut öffnen."
+                    val pssText = if (value.has("pss_limit_kib")) "\nPSS: ${value.optLong("peak_sampled_pss_kib") / 1024} MiB / ${value.optLong("pss_limit_kib") / 1024} MiB" else ""
+                    status.text = "${value.optString("status")} · ${value.optString("stop_reason")}\nRSS: ${value.optLong("peak_sampled_rss_kib") / 1024} MiB / ${value.optLong("rss_limit_kib") / 1024} MiB$pssText\nInitialisierung: ${value.optLong("initialization_ms")} ms\nÜbersetzung: ${value.optLong("translation_ms")} ms\nBericht teilen, danach schließen und für den nächsten Test erneut öffnen."
                 }
             }
         }
