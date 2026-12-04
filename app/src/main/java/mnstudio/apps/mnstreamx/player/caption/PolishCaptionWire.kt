@@ -29,6 +29,8 @@ internal object PolishCaptionWire {
         "DIRECT_SCHEDULE" to Regex("windows=[1-6],audio_ms=[0-9]{1,6},dropped=[0-9]{1,2}"),
         "DIRECT_CUES" to Regex("ready=[0-9]{1,2},stale=[0-9]{1,2},overflow=[0-9]{1,2}"),
         "DIRECT_STREAM" to Regex("windows=[1-6],resets=[1-6],segments=[0-6]"),
+        "DIRECT_BOUNDARIES" to Regex("separated=[0-9]{1,3}"),
+        "DIRECT_ENDPOINTS" to Regex("ready=[0-6],overflow=[0-9]{1,3}"),
         "DIRECT_LATENCY_POLICY" to Regex("predict_ms=[0-9]{1,6},lag_ms=[0-9]{1,6}"),
         "DIRECT_PREDICT_DROP" to Regex("count=[0-9]{1,2}"),
         "DIRECT_AUDIO_DROP" to Regex("count=[0-9]{1,9}"),
@@ -64,7 +66,7 @@ internal object PolishCaptionWire {
         "DIRECT_TIMING_TOTAL" to Regex("n=[0-9]{1,9},wall_ms=[0-9]{1,12},speech_ms=[0-9]{1,12},text_ms=[0-9]{1,12}")
     )
 
-    private fun performanceLine(line: String): Triple<String, Long, String>? {
+    internal fun performanceLine(line: String): Triple<String, Long, String>? {
         if (line.length > 120) return null
         val parts = line.split(" | ", limit = 3)
         if (parts.size != 3 || !parts[1].endsWith(" ms")) return null

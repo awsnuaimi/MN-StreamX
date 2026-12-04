@@ -20,10 +20,11 @@ internal interface VoskWindowRecognizer {
 internal class VoskWindowDecoder(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
-    /** Keep recognizer context across contiguous windows. Endpoint results are
-     * bucketed by input window (at most six outputs). A newline preserves each
-     * native endpoint inside a bucket for the downstream translator. No sentence
-     * punctuation is invented. Times are approximate PCM boundaries. */
+    /** Keep recognizer context across contiguous windows. Each nonempty native
+     * endpoint becomes its own timed output, even inside the same PCM window.
+     * Endpoints are not speaker identities. At most six outputs are admitted;
+     * excess endpoints are counted rather than merged into another utterance.
+     * Times remain approximate PCM-consumption boundaries. */
     suspend fun decodeGroup(windows: List<AudioWindow>, voice: VoskWindowRecognizer,
         beforeWindow: () -> Unit): List<TimedSpeech> {
         require(windows.size in 1..DirectGroupPolicy.MAX_WINDOWS && windows.sumOf { it.samples.size } <= DirectGroupPolicy.MAX_SAMPLES)
@@ -40,17 +41,17 @@ internal class VoskWindowDecoder(
         var outputSlot = -2
         var resets = 0
         var separated = 0
+        var overflow = 0
         fun emit(text: String, endUs: Long) {
             if (text.isNotBlank()) {
                 val end = maxOf(segmentStart, endUs)
                 if (outputSlot == slot) {
                     separated++
-                    val previous = output.removeAt(output.lastIndex)
-                    output.add(previous.copy(text = previous.text + "\n" + text.trim(), endUs = end))
-                } else {
-                    output.add(TimedSpeech(text.trim(), segmentStart, end))
-                    outputSlot = slot
                 }
+                outputSlot = slot
+                if (output.size < DirectGroupPolicy.MAX_WINDOWS) {
+                    output.add(TimedSpeech(text.trim(), segmentStart, end))
+                } else overflow++
             }
             segmentStart = endUs
         }
@@ -89,6 +90,7 @@ internal class VoskWindowDecoder(
         CaptionDiagnosticJournal.record("DIRECT_STREAM", (now() - started).coerceAtLeast(0),
             "windows=${windows.size},resets=$resets,segments=${output.size}")
         CaptionDiagnosticJournal.record("DIRECT_BOUNDARIES", 0, "separated=$separated")
+        CaptionDiagnosticJournal.record("DIRECT_ENDPOINTS", 0, "ready=${output.size},overflow=$overflow")
         return output
     }
 

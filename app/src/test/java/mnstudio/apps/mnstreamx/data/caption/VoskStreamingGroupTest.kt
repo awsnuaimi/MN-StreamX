@@ -30,7 +30,8 @@ class VoskStreamingGroupTest {
         val result = VoskWindowDecoder().decodeGroup(listOf(window(0), window(6_000_000)), fake) {}
         check(fake.resets == 2 && fake.finishes == 2)
         check(result.first().endUs == 2_000_000L)
-        check(result.last().startUs == 6_000_000L && result.last().endUs == 8_000_000L)
+        check(result.map { it.startUs } == listOf(0L, 6_000_000L, 7_000_000L))
+        check(result.map { it.endUs } == listOf(2_000_000L, 7_000_000L, 8_000_000L))
     }
     @Test fun admissionRunsBeforeEachWindow() = runBlocking {
         var admissions = 0
@@ -64,7 +65,7 @@ class VoskStreamingGroupTest {
         check(fullChunks.size == 20 && fullChunks.all { it === fullChunks.first() })
     }
 
-    @Test fun nativeEndpointsInOneWindowStayIndependentTranslationInputs() = runBlocking {
+    @Test fun nativeEndpointsInOneWindowKeepIndependentTextAndTimes() = runBlocking {
         var accepted = 0
         val voice = object : VoskWindowRecognizer {
             override fun reset() = Unit
@@ -75,10 +76,32 @@ class VoskStreamingGroupTest {
             override fun finish() = "dobranoc"
         }
         val result = VoskWindowDecoder().decodeGroup(listOf(window(0)), voice) {}
-        check(result.single().text == "nie wiem\njutro wrócę\ndobranoc")
-        check(mnstudio.apps.mnstreamx.data.caption.direct.DirectLivePolicy.chunks(result.single().text) ==
-            listOf("nie wiem", "jutro wrócę", "dobranoc"))
-        check(accepted == 32000 && result.single().startUs == 0L && result.single().endUs == 2000000L)
+        check(result.map { it.text } == listOf("nie wiem", "jutro wrócę", "dobranoc"))
+        check(result.map { it.startUs } == listOf(0L, 500000L, 1500000L))
+        check(result.map { it.endUs } == listOf(500000L, 1500000L, 2000000L))
+        check(accepted == 32000)
+    }
+
+    @Test fun excessEndpointsAreCountedWithoutMergingOrDroppingPcm() = runBlocking {
+        mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal.clear()
+        var count = 0
+        var accepted = 0
+        val voice = object : VoskWindowRecognizer {
+            override fun reset() = Unit
+            override fun accept(samples: ShortArray): String {
+                accepted += samples.size
+                return "tekst${++count}"
+            }
+            override fun finish() = "ostatni"
+        }
+        try {
+            val result = VoskWindowDecoder().decodeGroup(listOf(window(0)), voice) {}
+            check(accepted == 32000 && count == 20)
+            check(result.map { it.text } == (1..6).map { "tekst$it" })
+            check(result.zipWithNext().all { (a, b) -> a.endUs == b.startUs })
+            check(mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal.snapshot().contains(
+                "DIRECT_ENDPOINTS | 0 ms | ready=6,overflow=15"))
+        } finally { mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal.clear() }
     }
 
 }
