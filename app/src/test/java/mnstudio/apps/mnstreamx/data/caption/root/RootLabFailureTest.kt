@@ -7,8 +7,21 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectRejectionReason
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectTranslationRejected
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectEngineFailure
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectEngineFault
 
 class RootLabFailureTest {
+    @Test fun decoderWiringFaultsKeepTheirFixedFatalCodes() {
+        for (fault in DirectEngineFault.entries)
+            assertEquals(fault.code, RootLabFailure.reason(ExecutionException(DirectEngineFailure(fault))))
+    }
+    @Test fun strictDecoderRejectionsSurviveAsyncWrappersWithFixedCodes() {
+        for ((reason, code) in listOf(DirectRejectionReason.REPETITION to "translation-repetition",
+            DirectRejectionReason.NO_EOS to "translation-no-eos", DirectRejectionReason.NO_ARABIC to "translation-no-arabic"))
+            assertEquals(code, RootLabFailure.reason(ExecutionException(DirectTranslationRejected(reason))))
+    }
     @Test fun wrappedProportionalMemoryLimitsRemainContentFree() {
         assertEquals("projected-pss", RootLabFailure.reason(ExecutionException(IllegalStateException("projected-pss"))))
         assertEquals("pss-limit", RootLabFailure.reason(ExecutionException(IllegalStateException("pss-limit"))))

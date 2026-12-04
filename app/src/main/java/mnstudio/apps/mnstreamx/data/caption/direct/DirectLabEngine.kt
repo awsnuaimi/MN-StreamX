@@ -42,8 +42,8 @@ internal class DirectLabEngine(private val folder: File,
 
     private fun tensor(ids: LongArray) = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, ids.size.toLong()))
     private fun value(result: OrtSession.Result, name: String) = result.get(name).orElseThrow {
-        IllegalStateException("Missing ONNX output: $name")
-    } as OnnxTensor
+        DirectEngineFailure(DirectEngineFault.OUTPUT_MISSING)
+    } as? OnnxTensor ?: throw DirectEngineFailure(DirectEngineFault.OUTPUT_TYPE)
 
     private fun open(name: String, extra: Long): CaptionGraphSession {
         resident?.let { return it.acquire(name) }
@@ -56,12 +56,14 @@ internal class DirectLabEngine(private val folder: File,
         checkpoint(if (first) "first-token" else "cached-token", 24)
         tensor(longArrayOf(state.history.lastOrNull() ?: config.start)).use { ids ->
             val feed = hashMapOf<String, OnnxTensorLike>("input_ids" to ids, "encoder_attention_mask" to state.mask)
-            if (first) feed["encoder_hidden_states"] = value(checkNotNull(state.encoded), "last_hidden_state")
+            if (first) feed["encoder_hidden_states"] = value(state.encoded ?:
+                throw DirectEngineFailure(DirectEngineFault.ENCODER_STATE), "last_hidden_state")
             else for (name in session.inputNames.filter { it.startsWith("past_key_values.") }) {
                 val owner = if (name.contains(".encoder.")) state.first else state.past
-                feed[name] = value(checkNotNull(owner), name.replaceFirst("past_key_values.", "present."))
+                feed[name] = value(owner ?: throw DirectEngineFailure(DirectEngineFault.CACHE_STATE),
+                    name.replaceFirst("past_key_values.", "present."))
             }
-            check(feed.keys == session.inputNames) { "Unexpected decoder inputs" }
+            if (feed.keys != session.inputNames) throw DirectEngineFailure(DirectEngineFault.INPUT_SCHEMA)
             val result = session.run(feed)
             val old = state.past
             if (first) state.first = result
@@ -108,19 +110,19 @@ internal class DirectLabEngine(private val folder: File,
             }
             fun finish(index: Int, state: State) {
                 if (state.repetition.rejected) {
-                    if (onRejected == null) error("Repeated decoder substitutions")
-                    onRejected(index, "repetition")
+                    if (onRejected == null) throw DirectTranslationRejected(DirectRejectionReason.REPETITION)
+                    onRejected(index, DirectRejectionReason.REPETITION.wire)
                     return
                 }
                 if (!state.ended) {
-                    if (onRejected == null) error("Decoder token limit without EOS")
-                    onRejected(index, "no_eos")
+                    if (onRejected == null) throw DirectTranslationRejected(DirectRejectionReason.NO_EOS)
+                    onRejected(index, DirectRejectionReason.NO_EOS.wire)
                     return
                 }
                 val translated = codec.decode(state.history)
                 if (!translated.any { it.isLetter() && Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }) {
-                    if (onRejected == null) error("No Arabic output")
-                    onRejected(index, "no_arabic")
+                    if (onRejected == null) throw DirectTranslationRejected(DirectRejectionReason.NO_ARABIC)
+                    onRejected(index, DirectRejectionReason.NO_ARABIC.wire)
                     return
                 }
                 delivered(index, translated, (System.nanoTime() - began) / 1_000_000L)

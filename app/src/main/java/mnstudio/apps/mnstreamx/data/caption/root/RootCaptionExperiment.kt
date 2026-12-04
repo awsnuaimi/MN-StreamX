@@ -104,6 +104,21 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             val intervals = mutableListOf<Pair<Long, Long>>()
             val queue = ArrayBlockingQueue<RootSpeechStream.Segment>(2)
             val done = AtomicBoolean(); val failure = AtomicReference<Throwable?>()
+            var attempts = 0
+            var translated = 0
+            var rejected = 0
+            val rejectionCounts = linkedMapOf<String, Int>()
+            val rejectionRows = JSONArray()
+            fun attemptProgress() = synchronized(report) {
+                report.put("translation_attempts", attempts).put("translated_utterances", translated)
+                    .put("rejected_utterances", rejected).put("translation_rejection_counts",
+                        JSONObject().apply { rejectionCounts.forEach { (reason, count) -> put(reason, count) } })
+                    .put("translation_rejections", rejectionRows)
+                    .put("sample_rows_omitted", (translated - samples.length()).coerceAtLeast(0))
+                    .put("rejection_rows_omitted", (rejected - rejectionRows.length()).coerceAtLeast(0))
+            }
+            result("translation_outcome", "running")
+            attemptProgress()
             val worker = Executors.newSingleThreadExecutor()
             val future = worker.submit<Unit> {
                 try {
@@ -111,20 +126,46 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                         val segment = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
                         guard.check("translate-utterance", 24, projected = true)
                         val translationStart = clock()
-                        engine.translate(listOf(segment.text)) { _, text, elapsed ->
-                            synchronized(report) {
-                                samples.put(JSONObject().put("polish", segment.text).put("arabic", text)
-                                    .put("start_us", segment.startUs).put("end_us", segment.endUs).put("translation_ms", elapsed))
+                        attempts++
+                        attemptProgress()
+                        val outcome = try { RootTranslationAttempt.run { reject, deliver ->
+                            engine.translate(listOf(segment.text), onRejected = { index, reason ->
+                                check(index == 0) { "translation-output-index" }
+                                reject(reason)
+                            }) { index, text, elapsed ->
+                                check(index == 0) { "translation-output-index" }
+                                deliver(text, elapsed)
                             }
+                        } } finally { intervals += translationStart to clock() }
+                        synchronized(report) {
+                            when (outcome) {
+                                is RootTranslationAttempt.Outcome.Accepted -> {
+                                    translated++
+                                    if (samples.length() < 12) samples.put(JSONObject().put("polish", segment.text)
+                                        .put("arabic", outcome.text).put("status", "accepted")
+                                        .put("start_us", segment.startUs).put("end_us", segment.endUs)
+                                        .put("translation_ms", outcome.elapsedMillis))
+                                }
+                                is RootTranslationAttempt.Outcome.Rejected -> {
+                                    rejected++
+                                    rejectionCounts[outcome.reason] = (rejectionCounts[outcome.reason] ?: 0) + 1
+                                    if (rejectionRows.length() < 12) rejectionRows.put(JSONObject().put("reason", outcome.reason)
+                                        .put("source_chars", segment.text.length)
+                                        .put("start_us", segment.startUs).put("end_us", segment.endUs)
+                                        .put("translation_ms", (clock() - translationStart).coerceAtLeast(0)))
+                                }
+                            }
+                            attemptProgress()
                         }
-                        intervals += translationStart to clock()
                         resident.park()
                     }
                 } catch (e: Throwable) { failure.set(e); guard.fail("translation-worker-stopped"); throw e }
             }
             var dropped = 0
+            val stream = RootSpeechStream(voice)
+            val began = clock()
+            var inputCompleted = false
             try {
-                val stream = RootSpeechStream(voice); val began = clock()
                 result("speech_start_ms", began - timeline)
                 fun offer(segment: RootSpeechStream.Segment) { if (!queue.offer(segment)) dropped++ }
                 // No sleep: intentionally stresses throughput; this is not live playback or a sync test.
@@ -136,6 +177,8 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                     }
                 }
                 stream.finish(::offer)
+                inputCompleted = true
+            } finally {
                 val speechEnd = clock()
                 result("speech_wall_ms", speechEnd - began)
                 result("speech_end_ms", speechEnd - timeline)
@@ -144,21 +187,32 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 result("discontinuities", stream.resets); result("missing_pcm_us", stream.gapsUs)
                 result("utterance_queue_drops", dropped)
                 result("audio_kind", "synthetic-polish-8khz-upsampled-repeat3")
-            } finally {
+                result("fixture_audio_ms", 18000)
+                result("speech_input_completed", inputCompleted)
                 done.set(true)
                 // Never close Vosk, shared tensors, or sessions while a native worker still runs.
-                try { await(future) } finally { worker.shutdown() }
-                val combined = (clock() - timeline).coerceAtLeast(0L)
-                result("combined_wall_ms", combined)
-                val audioMillis = synchronized(report) { report.optLong("audio_ms") }
-                if (audioMillis > 0) result("combined_rtf", combined.toDouble() / audioMillis)
-                val speechStart = synchronized(report) { report.optLong("speech_start_ms") } + timeline
-                val speechEnd = synchronized(report) { report.optLong("speech_end_ms") } + timeline
-                result("translation_ms", intervals.sumOf { it.second - it.first })
-                result("work_interval_overlap_ms", intervals.sumOf {
-                    mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridPolicy.overlapMs(speechStart, speechEnd, it.first, it.second)
-                })
+                try { await(future) } finally {
+                    worker.shutdown()
+                    val combined = (clock() - timeline).coerceAtLeast(0L)
+                    result("combined_wall_ms", combined)
+                    val audioMillis = synchronized(report) { report.optLong("audio_ms") }
+                    if (audioMillis > 0) result("combined_rtf", combined.toDouble() / audioMillis)
+                    result("translation_ms", intervals.sumOf { it.second - it.first })
+                    val speechStart = synchronized(report) { report.optLong("speech_start_ms") } + timeline
+                    result("work_interval_overlap_ms", intervals.sumOf {
+                        mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridPolicy.overlapMs(speechStart, speechEnd, it.first, it.second)
+                    })
+                    attemptProgress()
+                    result("translation_outcome", when {
+                        attempts == 0 -> "no_speech"
+                        translated + rejected != attempts -> "interrupted"
+                        translated == 0 -> "all_rejected"
+                        rejected > 0 -> "partial"
+                        else -> "accepted"
+                    })
+                }
             }
+            RootTranslationAttempt.requireAccepted(attempts, translated)
         }
     }
     companion object {
