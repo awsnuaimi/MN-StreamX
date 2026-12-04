@@ -60,16 +60,27 @@ class MarianGreedySelectionTest {
         assertTrue(conflict.repetitionSuppressed)
     }
 
-    @Test fun repeatedForcedSubstitutionsRejectOneUtteranceAndRemainRejected() {
+    @Test fun firstForcedSubstitutionRejectsTheUtteranceAndRemainsRejected() {
         val guard = MarianGreedySelection.RepetitionGuard()
         val ordinary = MarianGreedySelection.Choice(1, false)
-        val forced = MarianGreedySelection.Choice(2, true)
-        repeat(2) { guard.observe(forced); guard.observe(ordinary); assertFalse(guard.rejected) }
-        guard.observe(forced)
+        guard.observe(ordinary)
+        assertFalse(guard.rejected)
+        guard.observe(MarianGreedySelection.Choice(2, true))
         assertTrue(guard.rejected)
         repeat(20) { guard.observe(ordinary) }
         assertTrue(guard.rejected)
         assertFalse(MarianGreedySelection.RepetitionGuard().rejected)
+    }
+
+    @Test fun forcedContinuationNeverBecomesAPublishedRepair() {
+        val history = mutableListOf(1L, 2L, 1L, 2L)
+        val guard = MarianGreedySelection.RepetitionGuard()
+        val choice = MarianGreedySelection.choose(FloatBuffer.wrap(floatArrayOf(0f, 9f, 8f, 0f)),
+            4, 0, 3, history)
+        guard.observe(choice)
+        if (!guard.rejected) history.add(choice.token)
+        assertTrue(guard.rejected)
+        assertEquals(listOf(1L, 2L, 1L, 2L), history)
     }
 
     @Test fun ordinaryEmphaticRepetitionDoesNotTriggerTheGuard() {

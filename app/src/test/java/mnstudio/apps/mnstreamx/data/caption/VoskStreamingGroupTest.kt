@@ -64,4 +64,21 @@ class VoskStreamingGroupTest {
         check(fullChunks.size == 20 && fullChunks.all { it === fullChunks.first() })
     }
 
+    @Test fun nativeEndpointsInOneWindowStayIndependentTranslationInputs() = runBlocking {
+        var accepted = 0
+        val voice = object : VoskWindowRecognizer {
+            override fun reset() = Unit
+            override fun accept(samples: ShortArray): String? {
+                accepted += samples.size
+                return when (accepted) { 8000 -> "nie wiem"; 24000 -> "jutro wrócę"; else -> null }
+            }
+            override fun finish() = "dobranoc"
+        }
+        val result = VoskWindowDecoder().decodeGroup(listOf(window(0)), voice) {}
+        check(result.single().text == "nie wiem\njutro wrócę\ndobranoc")
+        check(mnstudio.apps.mnstreamx.data.caption.direct.DirectLivePolicy.chunks(result.single().text) ==
+            listOf("nie wiem", "jutro wrócę", "dobranoc"))
+        check(accepted == 32000 && result.single().startUs == 0L && result.single().endUs == 2000000L)
+    }
+
 }

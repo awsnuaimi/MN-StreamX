@@ -16,15 +16,20 @@ internal object DirectLivePolicy {
             if (words.isNotEmpty()) parts.add(words.joinToString(" "))
             words.clear(); chars = 0
         }
-        for (match in Regex("\\S+").findAll(text)) {
-            val word = match.value
-            require(word.length <= MAX_CHARS) { "Caption word exceeds input limit" }
-            if (words.size >= MAX_WORDS || chars + 1 + word.length > MAX_CHARS) flush()
-            chars += word.length + if (words.isEmpty()) 0 else 1
-            words.add(word)
-            if (word.last() in ".?!;…") flush()
+        // Vosk endpoint boundaries must survive grouping. Translating two
+        // independent utterances as one can change speaker, negation or subject.
+        val tokens = Regex("\\S+")
+        for (utterance in text.lineSequence()) {
+            for (match in tokens.findAll(utterance)) {
+                val word = match.value
+                require(word.length <= MAX_CHARS) { "Caption word exceeds input limit" }
+                if (words.size >= MAX_WORDS || chars + 1 + word.length > MAX_CHARS) flush()
+                chars += word.length + if (words.isEmpty()) 0 else 1
+                words.add(word)
+                if (word.last() in ".?!;…") flush()
+            }
+            flush()
         }
-        flush()
         return parts
     }
 

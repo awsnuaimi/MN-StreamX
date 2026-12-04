@@ -21,8 +21,9 @@ internal class VoskWindowDecoder(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     /** Keep recognizer context across contiguous windows. Endpoint results are
-     * bucketed by input window (at most six outputs), not forcibly finalized.
-     * Times are approximate PCM boundary times, not word alignment. */
+     * bucketed by input window (at most six outputs). A newline preserves each
+     * native endpoint inside a bucket for the downstream translator. No sentence
+     * punctuation is invented. Times are approximate PCM boundaries. */
     suspend fun decodeGroup(windows: List<AudioWindow>, voice: VoskWindowRecognizer,
         beforeWindow: () -> Unit): List<TimedSpeech> {
         require(windows.size in 1..DirectGroupPolicy.MAX_WINDOWS && windows.sumOf { it.samples.size } <= DirectGroupPolicy.MAX_SAMPLES)
@@ -38,12 +39,14 @@ internal class VoskWindowDecoder(
         var slot = -1
         var outputSlot = -2
         var resets = 0
+        var separated = 0
         fun emit(text: String, endUs: Long) {
             if (text.isNotBlank()) {
                 val end = maxOf(segmentStart, endUs)
                 if (outputSlot == slot) {
+                    separated++
                     val previous = output.removeAt(output.lastIndex)
-                    output.add(previous.copy(text = previous.text + " " + text.trim(), endUs = end))
+                    output.add(previous.copy(text = previous.text + "\n" + text.trim(), endUs = end))
                 } else {
                     output.add(TimedSpeech(text.trim(), segmentStart, end))
                     outputSlot = slot
@@ -85,6 +88,7 @@ internal class VoskWindowDecoder(
         context.ensureActive()
         CaptionDiagnosticJournal.record("DIRECT_STREAM", (now() - started).coerceAtLeast(0),
             "windows=${windows.size},resets=$resets,segments=${output.size}")
+        CaptionDiagnosticJournal.record("DIRECT_BOUNDARIES", 0, "separated=$separated")
         return output
     }
 

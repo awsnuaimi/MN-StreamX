@@ -38,4 +38,10 @@ class DirectLivePolicyTest {
         assertTrue(runCatching { DirectLivePolicy.chunks("a".repeat(2001)) }.isFailure)
         assertTrue(runCatching { DirectLivePolicy.chunks("a".repeat(101)) }.isFailure)
     }
+    @Test fun recognizerBoundariesAreNotFlattenedIntoOneSentence() {
+        assertEquals(listOf("nie wiem", "tak wrócę"), DirectLivePolicy.chunks("nie wiem\ntak wrócę"))
+        assertEquals(listOf("nie wiem", "tak wrócę"), DirectLivePolicy.chunks("nie wiem\r\n\r\ntak wrócę"))
+        assertEquals(listOf("nie wiem co się stało"), DirectLivePolicy.chunks("nie wiem   co się stało"))
+    }
+
 }

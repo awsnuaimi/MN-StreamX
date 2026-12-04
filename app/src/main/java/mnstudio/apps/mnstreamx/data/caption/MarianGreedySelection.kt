@@ -6,13 +6,14 @@ import java.nio.FloatBuffer
 internal object MarianGreedySelection {
     data class Choice(val token: Long, val repetitionSuppressed: Boolean)
 
-    /** A bounded, sticky guard for repeated forced substitutions in one utterance.
-     * This detects decoding instability, not semantic translation accuracy. */
+    /** A substituted continuation is not evidence of what was spoken. Reject
+     * the utterance before appending that token; never publish an invented repair.
+     * This detects decoder intervention, not semantic translation accuracy. */
     class RepetitionGuard {
-        private var conflicts = 0
-        val rejected get() = conflicts >= 3
+        var rejected = false
+            private set
         fun observe(choice: Choice) {
-            if (choice.repetitionSuppressed && !rejected) conflicts++
+            if (choice.repetitionSuppressed) rejected = true
         }
     }
 
