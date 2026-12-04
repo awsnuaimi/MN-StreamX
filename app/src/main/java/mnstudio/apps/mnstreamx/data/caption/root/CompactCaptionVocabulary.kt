@@ -48,7 +48,10 @@ internal class CompactCaptionVocabulary(file: File, expectedSize: Int) : AutoClo
     fun piece(id: Int): String {
         require(id in 0 until size); val b = checkNotNull(bytes) { "vocabulary-closed" }
         val data = ByteArray(b.getInt(36 + id * 8))
-        b.duplicate().position(b.getInt(32 + id * 8)).get(data)
+        // Keep the duplicate typed as ByteBuffer: Android's position() returns Buffer.
+        val view = b.duplicate()
+        view.position(b.getInt(32 + id * 8))
+        view.get(data)
         return data.toString(Charsets.UTF_8)
     }
     override fun close() { bytes = null } // Read-only mapping is reclaimed by the VM after the final view dies.
