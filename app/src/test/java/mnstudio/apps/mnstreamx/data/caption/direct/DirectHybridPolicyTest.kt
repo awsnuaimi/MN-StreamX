@@ -18,6 +18,11 @@ class DirectHybridPolicyTest {
         check(DirectHybridPolicy.refusal(memory(176), 192, true) == null)
         check(DirectHybridPolicy.refusal(memory(177), 192, true) == "projected-rss")
     }
+    @Test fun reportedContinuousSpeechCheckpointCannotAdmitTranslation() {
+        val measured = DirectHybridPolicy.Memory(374612, 376252, 535293952, 0, false)
+        check(DirectHybridPolicy.refusal(measured, 24, true) == "projected-rss")
+        check(measured.rssKiB + (24 + DirectHybridPolicy.OVERLAP_RESERVE_MIB) * 1024 == 415572L)
+    }
     @Test fun doesNotIgnoreProcessHighWaterMark() {
         check(DirectHybridPolicy.refusal(memory(100, 385)) == "rss-limit")
     }

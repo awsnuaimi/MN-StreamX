@@ -99,7 +99,7 @@ class RootCaptionLabActivity : Activity() {
                 synchronized(checkNotNull(data)) { data!!.put("status", "completed") }
             } catch (e: Throwable) {
                 synchronized(checkNotNull(data)) {
-                    data!!.put("status", "stopped").put("stop_reason", safeReason(e))
+                    data!!.put("status", "stopped").put("stop_reason", RootLabFailure.reason(e))
                 }
             } finally {
                 sampling.cancel(false)
@@ -121,12 +121,6 @@ class RootCaptionLabActivity : Activity() {
                 }
             }
         }
-    }
-    private fun safeReason(error: Throwable): String {
-        val allowed = setOf("rss-limit", "projected-rss", "system-memory", "invalid-memory", "deadline", "cancelled",
-            "guard-stopped", "translation-worker-stopped", "prepare-root-store-first", "install-polish-voice-first",
-            "page-eviction-unavailable", "initializer-copy-refused", "run-controls-first", "control-output-mismatch", "stop-captions-before-testing", "insufficient-storage")
-        return error.message?.takeIf { it in allowed } ?: error.javaClass.simpleName
     }
     private fun share() {
         if (busy || !report.baseFile.isFile) return

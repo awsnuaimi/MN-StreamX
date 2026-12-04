@@ -36,9 +36,14 @@ internal class RootLabGuard(context: Context, private val report: JSONObject, pr
         val now = SystemClock.elapsedRealtime()
         if ((persist || reason != null) && (rows.length() < 150 || reason != null)) {
             report.put("stage", stage)
-            rows.put(JSONObject().put("stage", stage).put("rss_kib", rss).put("hwm_kib", rawHwm)
+            val row = JSONObject().put("stage", stage).put("rss_kib", rss).put("hwm_kib", rawHwm)
                 .put("pss_kib", Debug.getPss()).put("available_bytes", info.availMem)
-                .put("reserve_mib", reserveMiB).put("projected", projected).put("elapsed_ms", now - started))
+                .put("system_threshold_bytes", info.threshold).put("system_low_memory", info.lowMemory)
+                .put("reserve_mib", reserveMiB).put("projected", projected).put("elapsed_ms", now - started)
+            if (projected) row.put("growth_reserve_mib", DirectHybridPolicy.OVERLAP_RESERVE_MIB)
+                .put("projected_rss_kib", rss + (reserveMiB + DirectHybridPolicy.OVERLAP_RESERVE_MIB) * 1024)
+            if (reason != null) row.put("refusal", reason)
+            rows.put(row)
         }
         if (persist || reason != null || now - lastSaved >= 5000) { lastSaved = now; save() }
         if (reason != null) { failure = reason; error(reason) }
