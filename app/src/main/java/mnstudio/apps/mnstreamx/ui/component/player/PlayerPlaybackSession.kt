@@ -29,6 +29,7 @@ import mnstudio.apps.mnstreamx.domain.performance.StabilityConnection
 import mnstudio.apps.mnstreamx.domain.performance.StabilityIdentity
 import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
+import mnstudio.apps.mnstreamx.domain.performance.LiveStreamFormatHint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -208,6 +209,8 @@ internal class PlayerPlaybackSession(
             return
         }
         val mediaId = "${selected.id}:$request"
+        var bufferAttempt: LiveBufferAttempt? = null
+        measurement.setStreamFormat(LiveStreamFormatHint.from(selected.streamUrl))
         val startedAt = System.nanoTime()
         var firstFrameRecorded = false
         var firstProgressReported = false
@@ -233,6 +236,11 @@ internal class PlayerPlaybackSession(
                 val position = created.currentPosition
                 val playbackAllowed = created.canPlayLive()
                 val currentItem = created.currentMediaItem?.mediaId == mediaId
+                if (playbackAllowed && currentItem) {
+                    measurement.sampleStream(position, created.totalBufferedDuration, created.isPlaying,
+                        created.playbackState == Player.STATE_BUFFERING, created.isLoading,
+                        bufferAttempt?.loadingObservation())
+                } else measurement.resetStreamSample()
                 if (playbackAllowed && currentItem && firstProgressReported) {
                     measurement.sampleBuffer(created.totalBufferedDuration, selectedBitrateKbps(created.currentTracks))
                 }
@@ -287,7 +295,8 @@ internal class PlayerPlaybackSession(
                 val buffering = playbackState == Player.STATE_BUFFERING
                 val showBuffering = buffering && created.canPlayLive()
                 onBuffering(selected, showBuffering)
-                if (showBuffering) health?.buffering(created.totalBufferedDuration) else health?.bufferEnded()
+                if (showBuffering) health?.buffering(created.totalBufferedDuration, created.isLoading,
+                    bufferAttempt?.loadingObservation()) else health?.bufferEnded()
                 if (playbackState == Player.STATE_ENDED && created.playWhenReady) {
                     streamEnded()
                 } else if (buffering) {
@@ -296,6 +305,7 @@ internal class PlayerPlaybackSession(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isCurrent()) measurement.resetStreamSample()
                 if (!isPlaying && isCurrent()) recovery.awaitingPlayback()
             }
 
@@ -317,8 +327,9 @@ internal class PlayerPlaybackSession(
         onBuffering(selected, showBuffering)
         if (showBuffering) health?.buffering()
         try {
-            val bufferAttempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision)
-            controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, bufferAttempt,
+            val attempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision)
+            bufferAttempt = attempt
+            controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, attempt,
                 measurement.newTransferAttempt()) {
                 if (automatic) scope.launch {
                     if (isCurrent()) measurement.httpOpened()
@@ -366,6 +377,7 @@ internal class PlayerPlaybackSession(
     }
 
     private fun stopProgressMonitor() {
+        health?.resetStreamSample()
         progressJob?.cancel()
         progressJob = null
     }

@@ -55,16 +55,21 @@ internal class LiveTransferMeter(private val nowMs: () -> Long) {
     private var elapsed = 0L
     private var bytes = 0L
     private var closed = false
+    private val details = LiveTransportDetailMeter()
 
     @Synchronized fun start() {
         if (closed) return
-        if (active == 0) since = nowMs()
+        if (active == 0) {
+            since = nowMs()
+            details.bodyStarted(since)
+        }
         active++
     }
 
     @Synchronized fun bytes(count: Int) {
         if (!closed && active > 0 && count > 0) {
             bytes = (bytes + count).coerceAtMost(LiveStabilitySummary.MAX_BYTES)
+            details.bodyBytes(nowMs())
         }
     }
 
@@ -85,7 +90,19 @@ internal class LiveTransferMeter(private val nowMs: () -> Long) {
         if (active > 0) interval() else 0L).coerceAtMost(MAX_MS))
 
     private fun interval() = (nowMs() - since).coerceIn(0L, MAX_MS)
-    private fun finishInterval() { elapsed = (elapsed + interval()).coerceAtMost(MAX_MS) }
+    private fun finishInterval() {
+        val now = nowMs()
+        elapsed = (elapsed + (now - since).coerceIn(0L, MAX_MS)).coerceAtMost(MAX_MS)
+        details.bodyEnded(now)
+    }
+
+    @Synchronized fun responseHeaders(elapsedMs: Long) {
+        if (!closed) details.responseHeaders(elapsedMs)
+    }
+    @Synchronized fun endedWithoutHeaders(elapsedMs: Long) {
+        if (!closed) details.endedWithoutHeaders(elapsedMs)
+    }
+    @Synchronized fun detailSnapshot(): LiveTransportDetail = details.snapshot(nowMs())
 
     private companion object { const val MAX_MS = 604_800_000L }
 }
@@ -127,6 +144,8 @@ internal class LiveStabilityTelemetry(private val nowMs: () -> Long) {
     }
 
     fun finish() { resetOutput(); transfer?.close() }
+
+    fun transportDetail() = transfer?.detailSnapshot()
 
     fun snapshot(): LiveStabilitySummary {
         val network = transfer?.snapshot()

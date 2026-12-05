@@ -24,6 +24,7 @@ import okhttp3.Call
 import okhttp3.Dispatcher
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.Response
 
 /** Live-only transport. Reuses the API connection pool without imposing its finite call timeout. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -72,7 +73,10 @@ internal class LivePlaybackRequests(
     val transferMeter: LiveTransferMeter? = null
 ) {
     private val lock = Any()
-    private val activeCalls = mutableSetOf<Call>()
+    // This map already owned each live call; add only its timing, no URL or headers.
+    private class CallTiming(val startedAt: Long, var headersSeen: Boolean = false)
+    private val activeCalls = mutableMapOf<Call, CallTiming>()
+    private fun nowMs() = System.nanoTime() / 1_000_000L
     private var retired = false
 
     val client = baseClient.newBuilder()
@@ -80,11 +84,21 @@ internal class LivePlaybackRequests(
             override fun callStart(call: Call) {
                 val cancel = synchronized(lock) {
                     if (retired) true else {
-                        activeCalls.add(call)
+                        activeCalls[call] = CallTiming(nowMs())
                         false
                     }
                 }
                 if (cancel) call.cancel()
+            }
+
+            override fun responseHeadersEnd(call: Call, response: Response) {
+                synchronized(lock) {
+                    val timing = activeCalls[call] ?: return
+                    if (!timing.headersSeen) {
+                        timing.headersSeen = true
+                        transferMeter?.responseHeaders(nowMs() - timing.startedAt)
+                    }
+                }
             }
 
             override fun callEnd(call: Call) = remove(call)
@@ -92,7 +106,10 @@ internal class LivePlaybackRequests(
             override fun callFailed(call: Call, ioe: IOException) = remove(call)
 
             private fun remove(call: Call) {
-                synchronized(lock) { activeCalls.remove(call) }
+                synchronized(lock) {
+                    val timing = activeCalls.remove(call) ?: return
+                    if (!timing.headersSeen) transferMeter?.endedWithoutHeaders(nowMs() - timing.startedAt)
+                }
             }
         })
         .build()
@@ -101,7 +118,7 @@ internal class LivePlaybackRequests(
         val calls = synchronized(lock) {
             if (retired) return
             retired = true
-            activeCalls.toList().also { activeCalls.clear() }
+            activeCalls.keys.toList().also { activeCalls.clear() }
         }
         transferMeter?.close()
         calls.forEach(Call::cancel)

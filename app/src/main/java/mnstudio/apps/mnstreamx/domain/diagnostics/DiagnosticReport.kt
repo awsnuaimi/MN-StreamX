@@ -64,6 +64,11 @@ object DiagnosticReport {
                     "S3: requested media-buffer targets, not guaranteed occupancy; 24 MiB is not a hard RAM cap. Resource pressure restores normal without reconnect.",
                     "S3: angeforderte Pufferziele, keine garantierte Füllung; 24 MiB ist keine harte RAM-Grenze. Bei Ressourcenknappheit Normalprofil ohne Neuverbindung."
                 ))
+                appendLine(text.text(
+                    "S4.1: فجوات البيانات لآخر محاولة أثناء جسم استجابة نشط (≥2 ثانية) لا تعني توقف الشبكة؛ قد يتوقف القارئ طبيعياً. headers من بدء الطلب إلى أول رؤوس استجابة. FORMAT تخمين من الرابط. ALLOC عينات تخصيص LoadControl لا إجمالي RAM. ACTIVE وقت تقدم موضع التشغيل بين عينات متقاربة، لا عمر الجلسة. القرارات للاستدلال فقط ولا تغيّر الاستعادة.",
+                    "S4.1: last-attempt body callback gaps (≥2 s), not proof of network stall; reads may pause normally. headers measures call start to first response headers. FORMAT is a URL hint. ALLOC samples LoadControl allocation, not total RAM. ACTIVE counts position progress between nearby samples, not selection age. Recovery is unchanged.",
+                    "S4.1: Datenlücken des letzten Versuchs (≥2 s) während aktiver Antwortkörper, kein Beweis für Netzstillstand; Lesepausen möglich. headers: Aufruf bis erste Antwortheader. FORMAT ist ein URL-Hinweis. ALLOC: LoadControl-Zuteilung, nicht gesamter RAM. ACTIVE: Positionsfortschritt zwischen nahen Messungen, nicht Sitzungsalter. Wiederverbindung unverändert."
+                ))
                 if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
                     appendLine(text.text(
                         "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
@@ -104,6 +109,19 @@ object DiagnosticReport {
                             " | downgraded=${decision.downgraded} | start_ms=${profile.startMs}" +
                             " | min_ms=${profile.minMs} | max_ms=${profile.maxMs}" +
                             " | resume_ms=${profile.resumeMs}/${profile.repeatMs}/${profile.frequentMs} | target_mib=24")
+                    }
+                    item.streamDetail?.let { d ->
+                        appendLine("  LIVE_STREAM_FORMAT | hint=${d.format}")
+                        d.transport?.let { t ->
+                            appendLine("  LIVE_DATA_GAP | n=${t.gapCount} | total_ms=${t.gapTotalMs} | max_ms=${t.gapMaxMs} | open_ms=${t.openGapMs} | body_active=${t.bodyActive}")
+                            appendLine("  LIVE_HTTP_HEADERS | n=${t.headersCount} | max_ms=${t.headersMaxMs} | no_headers=${t.noHeadersCount} | no_headers_max_ms=${t.noHeadersMaxMs}")
+                        }
+                        appendLine("  LIVE_ACTIVE_PLAY_TIME | samples=${d.samples} | observed_ms=${d.observedMs} | progress_ms=${d.progressMs} | last_sample_offset_ms=${d.lastSampleOffsetMs ?: "-"}")
+                        appendLine("  LIVE_BUFFER_DRAIN | n=${d.drainSamples} | max_drop_ms=${d.maxDrainMs} | max_rate_ms_s=${d.maxDrainRateMsPerSec}")
+                        appendLine("  LIVE_BUFFER_ALLOCATED | n=${d.allocationSamples} | last_bytes=${d.allocatedLastBytes ?: "-"} | peak_sample_bytes=${d.allocatedPeakBytes ?: "-"} | at_target_samples=${d.atTargetSamples}")
+                        appendLine("  LIVE_LOADING_STATE | loading_samples=${d.loadingSamples} | buffering_samples=${d.bufferingSamples} | low_loading=${d.lowLoadingSamples} | low_idle=${d.lowIdleSamples} | load_requested=${d.loadRequestedSamples} | load_stopped_low=${d.loadStoppedLowSamples}")
+                        appendLine("  LIVE_BUFFERING_CONTEXT | n=${d.bufferOnsets} | low=${d.onsetLowBuffer} | active_body=${d.onsetActiveBody} | body_gap=${d.onsetBodyGap} | loading=${d.onsetLoading} | unknown_loading=${d.onsetUnknownLoading} | at_target=${d.onsetAtTarget} | load_stopped=${d.onsetLoadStopped} | unknown_alloc=${d.onsetUnknownAlloc}")
+                        appendLine("  LIVE_RECOVERY_DECISION | last_phase=${d.lastRecoveryPhase} | scheduled=${d.scheduled} | connecting=${d.connecting} | waiting_network=${d.waitingNetwork} | failed=${d.failed} | watchdog=${d.watchdogErrors} | network_timeout=${d.networkTimeoutErrors} | nonretryable=${d.nonRetryableErrors}")
                     }
                     item.interruptions.take(detailLimit).forEachIndexed { number, incident ->
                         appendInterruption(incident, "  ${number + 1}. ")

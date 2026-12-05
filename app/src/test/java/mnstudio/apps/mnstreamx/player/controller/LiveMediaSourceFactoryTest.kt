@@ -76,6 +76,27 @@ class LiveMediaSourceFactoryTest {
         }
     }
 
+    @Test fun responseHeaderCountsBelongToTheirOwnAttemptAndFreezeOnRetirement() {
+        MockWebServer().use { server ->
+            val meter = LiveTransferMeter { System.nanoTime() / 1_000_000L }
+            val requests = LivePlaybackRequests(transferMeter = meter)
+            try {
+                server.enqueue(MockResponse().setBody("one"))
+                server.enqueue(MockResponse().setBody("two"))
+                assertEquals("one", read(server, "/one", LiveStartupTrace(), requests))
+                assertEquals("two", read(server, "/two", LiveStartupTrace(), requests))
+                assertEquals(2, meter.detailSnapshot().headersCount)
+                assertEquals(0, meter.detailSnapshot().noHeadersCount)
+                assertEquals(6L, meter.snapshot().bytes)
+                requests.cancel()
+                val frozen = meter.detailSnapshot()
+                assertThrows(IOException::class.java) { read(server, "/late", LiveStartupTrace(), requests) }
+                assertEquals(frozen, meter.detailSnapshot())
+                assertEquals(2, server.requestCount)
+            } finally { requests.cancel() }
+        }
+    }
+
     @Test fun aBusyApiDispatcherCannotHoldTheSelectedLiveStreamInItsQueue() {
         val server = MockWebServer();server.start()
         val api = HttpClient.create();val previousLimit = api.dispatcher.maxRequestsPerHost

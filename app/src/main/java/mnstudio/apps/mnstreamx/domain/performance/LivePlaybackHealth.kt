@@ -18,7 +18,8 @@ data class LivePlaybackHealthSummary(
     val stability: LiveStabilitySummary? = null,
     val stabilityEvidence: StabilityEvidence? = null,
     val stabilityMemory: StabilityMemoryResult? = null,
-    val bufferDecision: LiveBufferDecisionSnapshot? = null
+    val bufferDecision: LiveBufferDecisionSnapshot? = null,
+    val streamDetail: LiveStreamDetail? = null
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -65,6 +66,7 @@ internal class LivePlaybackHealthSession(
     private val bufferDecision: AdaptiveBufferDecision? = null
 ) {
     private val stability = LiveStabilityTelemetry(nowMs)
+    private val streamDetail = LiveStreamTelemetry(startedAt)
     private val evidence = StabilityEvidenceCollector(captionTap, wallTimeMs)
     @Volatile private var memoryResult = StabilityMemoryResult(StabilityMemoryStatus.ACTIVE)
 
@@ -86,8 +88,20 @@ internal class LivePlaybackHealthSession(
 
     @Synchronized fun newTransferAttempt(): LiveTransferMeter {
         evidence.resetProgress()
+        streamDetail.resetSample()
         return stability.newAttempt()
     }
+
+    @Synchronized fun setStreamFormat(hint: LiveStreamFormatHint) {
+        if (endedAt == null) streamDetail.format(hint)
+    }
+
+    @Synchronized fun sampleStream(positionMs: Long, bufferMs: Long, playing: Boolean,
+        buffering: Boolean, loading: Boolean, load: LiveLoadObservation?) {
+        if (endedAt == null) streamDetail.sample(nowMs(), positionMs, bufferMs, playing, buffering, loading, load)
+    }
+
+    @Synchronized fun resetStreamSample() { streamDetail.resetSample() }
 
     @Synchronized fun sampleBuffer(bufferMs: Long, bitrateKbps: Long?) {
         if (endedAt == null) stability.sampleBuffer(bufferMs, bitrateKbps)
@@ -111,9 +125,12 @@ internal class LivePlaybackHealthSession(
         }
     }
 
-    @Synchronized fun buffering(bufferMs: Long? = null) {
+    @Synchronized fun buffering(bufferMs: Long? = null, loading: Boolean? = null,
+        load: LiveLoadObservation? = null) {
         if (endedAt != null || bufferingSince != null) return
         val at = nowMs()
+        if (playbackConfirmed) streamDetail.bufferingOnset(at, bufferMs, loading, load, stability.transportDetail())
+        streamDetail.resetSample()
         stability.resetOutput()
         bufferingSince = at
         if (bufferingEvents < Int.MAX_VALUE) bufferingEvents++
@@ -148,6 +165,7 @@ internal class LivePlaybackHealthSession(
         details: LivePlaybackError? = null
     ) {
         if (endedAt != null) return
+        streamDetail.error(details)
         stability.resetOutput()
         if (playerErrors < Int.MAX_VALUE) playerErrors++
         if (playbackAllowed) evidence.error(details?.httpStatus)
@@ -164,7 +182,9 @@ internal class LivePlaybackHealthSession(
     }
 
     @Synchronized fun recoveryChanged(phase: LiveRecoveryPhase) {
-        if (endedAt != null || !playbackConfirmed) return
+        if (endedAt != null) return
+        streamDetail.phase(phase)
+        if (!playbackConfirmed) return
         val at = nowMs()
         if (phase == LiveRecoveryPhase.WAITING_NETWORK) startInterruption(at, LivePlaybackInterruptionTrigger.NETWORK_WAIT)
         interruption?.let {
@@ -205,6 +225,7 @@ internal class LivePlaybackHealthSession(
         val at = nowMs()
         closeBuffer(at)
         recordInterruption(at, LivePlaybackInterruptionOutcome.STOPPED)
+        streamDetail.resetSample()
         stability.resetOutput()
         evidence.resetProgress()
         playbackConfirmed = false
@@ -253,7 +274,8 @@ internal class LivePlaybackHealthSession(
             stability = stability.snapshot(),
             stabilityEvidence = evidence.snapshot().takeIf { stabilityIdentity != null },
             stabilityMemory = memoryResult.takeIf { stabilityIdentity != null },
-            bufferDecision = bufferDecision?.snapshot()
+            bufferDecision = bufferDecision?.snapshot(),
+            streamDetail = streamDetail.snapshot(stability.transportDetail())
         )
     }
 

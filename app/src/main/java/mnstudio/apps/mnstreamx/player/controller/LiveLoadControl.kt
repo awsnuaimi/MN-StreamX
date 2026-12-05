@@ -12,11 +12,23 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
 import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferLoading
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
+import mnstudio.apps.mnstreamx.domain.performance.LiveLoadObservation
 
 /** The selection key is shared only by media items created for the same channel selection. */
 internal class LiveBufferAttempt(val selection: Any, val afterInterruption: Boolean,
     val decision: AdaptiveBufferDecision? = null) {
     fun profile() = decision?.profile() ?: LiveBufferProfile.NORMAL
+
+    @Volatile private var observation: LiveLoadObservation? = null
+    fun loadingObservation() = observation
+    // Same monotonic clock as LivePlaybackHealthRecorder, not wall time.
+    fun recordLoading(allocatedBytes: Int, shouldLoad: Boolean) {
+        val now = System.nanoTime() / 1_000_000L
+        val prior = observation
+        if (prior == null || prior.shouldLoad != shouldLoad || now - prior.atMs >= 1_000L) {
+            observation = LiveLoadObservation(now, allocatedBytes, shouldLoad)
+        }
+    }
 }
 
 /** One instance per live player. All state is owned by the playback thread. */
@@ -77,11 +89,15 @@ internal class LiveLoadControl(
             loadingProfile = profile
             adaptiveLoading = normalLoading
         }
-        if (profile == LiveBufferProfile.NORMAL) return normalLoading
-        adaptiveLoading = AdaptiveBufferLoading.shouldLoad(parameters.bufferedDurationUs,
-            parameters.playbackSpeed, allocator.totalBytesAllocated, LivePlaybackTuning.TARGET_BUFFER_BYTES,
-            profile, adaptiveLoading)
-        return adaptiveLoading
+        val bytes = allocator.totalBytesAllocated
+        val result = if (profile == LiveBufferProfile.NORMAL) normalLoading else {
+            adaptiveLoading = AdaptiveBufferLoading.shouldLoad(parameters.bufferedDurationUs,
+                parameters.playbackSpeed, bytes, LivePlaybackTuning.TARGET_BUFFER_BYTES,
+                profile, adaptiveLoading)
+            adaptiveLoading
+        }
+        attempt?.recordLoading(bytes, result)
+        return result
     }
 
     private fun windowFor(parameters: LoadControl.Parameters): Timeline.Window? {
