@@ -95,3 +95,4 @@ class PolishCaptionContinuousPcmTest {
             job.cancel(); pump(); job.join(); assertTrue(binding.unbound)
         }
     }
+}
