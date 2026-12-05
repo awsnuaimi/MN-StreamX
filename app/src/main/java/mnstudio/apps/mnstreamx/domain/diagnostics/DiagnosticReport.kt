@@ -15,7 +15,9 @@ object DiagnosticReport {
     fun build(snapshot: DiagnosticSnapshot, source: DiagnosticSource, active: String?, checks: List<DiagnosticCheck>,
         events: List<DiagnosticEvent>, language: HomeLanguage): String {
         val text = DiagnosticText(language)
-        val result = buildString {
+        // Take one caption snapshot even if the portable report needs fewer live incident details.
+        val captionMeasurements = CaptionDiagnosticJournal.snapshot()
+        fun currentReport(detailLimit: Int) = buildString {
             appendLine("MN StreamX — ${text.title()}")
             appendLine(text.privacy());appendLine(text.sessionNote());appendLine()
             appendLine(text.device())
@@ -52,6 +54,18 @@ object DiagnosticReport {
                     "OUTPUT_PROBE confirms 3 consecutive misses spanning at least 2 s; recovery is unchanged. BUFFER_LEVEL is media time. TRANSFER is last attempt only, includes HLS playlists; active_kbps is not link capacity. declared_kbps is known selected-track bitrate, not a sum of adaptive alternatives.",
                     "OUTPUT_PROBE bestätigt 3 aufeinanderfolgende Fehlmessungen über mindestens 2 s; Wiederverbindung unverändert. BUFFER_LEVEL ist Medienzeit. TRANSFER gilt nur für den letzten Versuch, inklusive HLS-Listen; active_kbps ist keine Netzkapazität. declared_kbps ist die bekannte Bitrate ausgewählter Spuren, ohne Summe adaptiver Alternativen."
                 ))
+                appendLine(text.text(
+                    "STABILITY S2 للمراقبة فقط: مدة التقدم على شبكة موثقة، Buffer منخفض عند بداية الانقطاع، إشارات منفصلة للاتصال والرفض؛ الدرجة تخص القناة وصيغة البث والتقاط صوت الترجمة، وليست حكمًا على السيرفر. provider_5xx_channels عدد قنوات مختلفة خلال 30 دقيقة؛ لا تُصدّر المعرّفات.",
+                    "STABILITY S2 observes only: validated-network progress, low buffer at incident onset, separate connection/access signals. Score is per channel, stream format and caption tap, not a server verdict. provider_5xx_channels counts distinct channels over 30 min; identifiers are never exported.",
+                    "STABILITY S2 beobachtet nur: Fortschritt bei validiertem Netz, niedriger Puffer beim Störungsbeginn, getrennte Netz-/Zugriffssignale. Wert je Kanal, Streamformat und Untertitel-Audioabgriff; kein Serverurteil. provider_5xx_channels zählt verschiedene Kanäle in 30 Min.; keine Kennungen im Bericht."
+                ))
+                if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
+                    appendLine(text.text(
+                        "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
+                        "Older interruption details per selection were shortened to fit the report; summaries and caption measurements are retained.",
+                        "Ältere Störungsdetails je Auswahl wurden für die Berichtsgröße gekürzt; Zusammenfassungen und Untertitelmesswerte bleiben erhalten."
+                    ))
+                }
                 snapshot.liveHealth.take(LivePlaybackHealthRecorder.LIMIT).forEachIndexed { index, item ->
                     val firstFrame = item.firstFrameMs?.coerceIn(0, 604_800_000)?.toString() ?: "-"
                     appendLine("#${index + 1} | duration=${item.durationMs.coerceIn(0, 604_800_000)} ms" +
@@ -68,13 +82,22 @@ object DiagnosticReport {
                         appendLine("  LIVE_TRANSFER_LAST_ATTEMPT | bytes=${stable.transferBytes.coerceIn(0L, 1_000_000_000_000L)} | active_ms=${stable.transferActiveMs.reportDuration()}" +
                             " | active_kbps=${stable.activeTransferKbps?.coerceIn(0L, 1_000_000L) ?: "-"} | declared_kbps=${stable.declaredBitrateKbps?.takeIf { it in 1..1_000_000 } ?: "-"}")
                     }
-                    item.interruptions.take(LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS).forEachIndexed { number, incident ->
+                    item.stabilityEvidence?.let { e ->
+                        appendLine("  LIVE_STABILITY_OBSERVATION | caption_tap=${e.captionTap} | valid_play_ms=${e.validPlayMs}" +
+                            " | low_buffer=${e.lowBuffer} | output_with_buffer=${e.outputWithBuffer} | offline=${e.offline}" +
+                            " | access=${e.access} | rate_limit=${e.rateLimited} | http5xx=${e.server5xx} | ambiguous=${e.ambiguous}")
+                    }
+                    item.stabilityMemory?.let { m ->
+                        appendLine("  LIVE_STABILITY_MEMORY | status=${m.status} | prior_score=${m.priorScore ?: "-"}" +
+                            " | score=${m.score ?: "-"} | recommend=${m.recommendation}" +
+                            " | provider_5xx_channels=${m.provider5xxChannels} | recent_offline=${m.recentOffline}")
+                    }
+                    item.interruptions.take(detailLimit).forEachIndexed { number, incident ->
                         appendInterruption(incident, "  ${number + 1}. ")
                     }
                 }
                 appendLine()
             }
-            val captionMeasurements = CaptionDiagnosticJournal.snapshot()
             if (captionMeasurements.isNotEmpty()) {
                 appendLine("Caption diagnostics / Spracherkennungsdiagnose (current session)")
                 captionMeasurements.forEach { appendLine(it) }
@@ -96,8 +119,27 @@ object DiagnosticReport {
             }
             if (events.isEmpty()) appendLine(text.noEvents())
         }
+        var result = currentReport(LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS)
+        for (limit in listOf(3, 1, 0)) {
+            if (result.utf8Size() <= MAX_BYTES) break
+            result = currentReport(limit)
+        }
         val availableBytes = MAX_BYTES - result.utf8Size()
-        require(availableBytes >= 0)
+        if (availableBytes < 0) {
+            // Defensive only: if a future unbounded section grows, never fail report export.
+            val note = text.text("اختُصر التقرير بسبب تجاوز الحجم الأقصى.",
+                "Report shortened because it exceeded the maximum size.",
+                "Bericht wegen Überschreitung der Maximalgröße gekürzt.") + "\n"
+            return buildString {
+                var remaining = MAX_BYTES - note.utf8Size()
+                for (line in result.lineSequence()) {
+                    val size = line.utf8Size() + 1
+                    if (size > remaining) break
+                    appendLine(line); remaining -= size
+                }
+                append(note)
+            }
+        }
         return result + savedInterruptions(snapshot.savedLiveInterruptions, text, availableBytes)
     }
 

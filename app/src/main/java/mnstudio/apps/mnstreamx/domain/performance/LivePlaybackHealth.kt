@@ -15,7 +15,9 @@ data class LivePlaybackHealthSummary(
     val finished: Boolean,
     val interruptionCount: Int = 0,
     val interruptions: List<LivePlaybackInterruption> = emptyList(),
-    val stability: LiveStabilitySummary? = null
+    val stability: LiveStabilitySummary? = null,
+    val stabilityEvidence: StabilityEvidence? = null,
+    val stabilityMemory: StabilityMemoryResult? = null
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -55,9 +57,18 @@ internal class LivePlaybackHealthSession(
     private val nowMs: () -> Long,
     private val startedAt: Long = nowMs(),
     private val history: LivePlaybackHistorySink? = null,
-    private val wallTimeMs: () -> Long = System::currentTimeMillis
+    private val wallTimeMs: () -> Long = System::currentTimeMillis,
+    private val stabilityIdentity: StabilityIdentity? = null,
+    private val memorySink: StabilityMemorySink? = null,
+    captionTap: Boolean = false
 ) {
     private val stability = LiveStabilityTelemetry(nowMs)
+    private val evidence = StabilityEvidenceCollector(captionTap, wallTimeMs)
+    @Volatile private var memoryResult = StabilityMemoryResult(StabilityMemoryStatus.ACTIVE)
+
+    @Synchronized fun stabilityConnectionChanged(value: StabilityConnection) {
+        if (endedAt == null) evidence.connectionChanged(value)
+    }
     private var endedAt: Long? = null
     private var firstFrameAt: Long? = null
     private var bufferingSince: Long? = null
@@ -71,31 +82,41 @@ internal class LivePlaybackHealthSession(
     private var interruption: Interruption? = null
     private val recentInterruptions = ArrayDeque<LivePlaybackInterruption>()
 
-    @Synchronized fun newTransferAttempt(): LiveTransferMeter = stability.newAttempt()
+    @Synchronized fun newTransferAttempt(): LiveTransferMeter {
+        evidence.resetProgress()
+        return stability.newAttempt()
+    }
 
     @Synchronized fun sampleBuffer(bufferMs: Long, bitrateKbps: Long?) {
         if (endedAt == null) stability.sampleBuffer(bufferMs, bitrateKbps)
     }
 
-    @Synchronized fun resetOutputProbe() = stability.resetOutput()
+    @Synchronized fun resetOutputProbe() {
+        stability.resetOutput()
+        evidence.resetProgress()
+    }
 
-    @Synchronized fun observeOutput(advanced: Boolean) {
+    @Synchronized fun observeOutput(advanced: Boolean, bufferMs: Long? = null) {
         if (endedAt != null) return
         if (advanced) {
             stability.sampleOutput(true)
             playbackAdvanced()
-        } else if (playbackConfirmed && interruption == null && stability.sampleOutput(false)) {
-            playbackStalled()
+        } else {
+            evidence.resetProgress()
+            if (playbackConfirmed && interruption == null && stability.sampleOutput(false)) {
+                playbackStalled(bufferMs)
+            }
         }
     }
 
-    @Synchronized fun buffering() {
+    @Synchronized fun buffering(bufferMs: Long? = null) {
         if (endedAt != null || bufferingSince != null) return
         val at = nowMs()
         stability.resetOutput()
         bufferingSince = at
         if (bufferingEvents < Int.MAX_VALUE) bufferingEvents++
-        startInterruption(at, LivePlaybackInterruptionTrigger.BUFFERING)
+        evidence.resetProgress()
+        startInterruption(at, LivePlaybackInterruptionTrigger.BUFFERING, bufferMs)
     }
 
     @Synchronized fun bufferEnded() {
@@ -111,6 +132,7 @@ internal class LivePlaybackHealthSession(
     @Synchronized fun retry() {
         if (endedAt != null) return
         stability.resetOutput()
+        evidence.resetProgress()
         if (recoveryAttempts < Int.MAX_VALUE) recoveryAttempts++
         interruption?.let {
             if (it.attempts < Int.MAX_VALUE) it.attempts++
@@ -126,6 +148,7 @@ internal class LivePlaybackHealthSession(
         if (endedAt != null) return
         stability.resetOutput()
         if (playerErrors < Int.MAX_VALUE) playerErrors++
+        if (playbackAllowed) evidence.error(details?.httpStatus)
         val at = nowMs()
         val wasBuffering = bufferingSince != null
         closeBuffer(at)
@@ -161,14 +184,16 @@ internal class LivePlaybackHealthSession(
         saveInterruption(current, at)
     }
 
-    @Synchronized fun playbackStalled() {
+    @Synchronized fun playbackStalled(bufferMs: Long? = null) {
         if (endedAt == null && playbackConfirmed && interruption == null) {
-            startInterruption(nowMs(), LivePlaybackInterruptionTrigger.OUTPUT_STALLED)
+            startInterruption(nowMs(), LivePlaybackInterruptionTrigger.OUTPUT_STALLED, bufferMs)
         }
     }
 
     @Synchronized fun playbackAdvanced() {
-        if (endedAt != null || (playbackConfirmed && interruption == null)) return
+        if (endedAt != null) return
+        evidence.progress(nowMs())
+        if (playbackConfirmed && interruption == null) return
         playbackConfirmed = true
         recordInterruption(nowMs(), LivePlaybackInterruptionOutcome.RECOVERED)
     }
@@ -179,6 +204,7 @@ internal class LivePlaybackHealthSession(
         closeBuffer(at)
         recordInterruption(at, LivePlaybackInterruptionOutcome.STOPPED)
         stability.resetOutput()
+        evidence.resetProgress()
         playbackConfirmed = false
     }
 
@@ -189,6 +215,20 @@ internal class LivePlaybackHealthSession(
         recordInterruption(at, LivePlaybackInterruptionOutcome.STOPPED)
         stability.finish()
         endedAt = at
+        val observed = evidence.snapshot()
+        val key = stabilityIdentity
+        val sink = memorySink
+        memoryResult = StabilityMemoryResult(when {
+            key == null || sink == null -> StabilityMemoryStatus.UNAVAILABLE
+            else -> StabilityMemoryStatus.QUEUED
+        })
+        if (memoryResult.status == StabilityMemoryStatus.QUEUED && key != null && sink != null) {
+            val queued = try { sink.submit(key, observed) { memoryResult = it } }
+                catch (_: RuntimeException) { false }
+            if (!queued) {
+                memoryResult = StabilityMemoryResult(StabilityMemoryStatus.UNAVAILABLE)
+            }
+        }
     }
 
     @Synchronized fun snapshot(): LivePlaybackHealthSummary {
@@ -208,14 +248,17 @@ internal class LivePlaybackHealthSession(
                 interruption?.let { add(it.snapshot(end, LivePlaybackInterruptionOutcome.ACTIVE)) }
                 addAll(recentInterruptions.take(MAX_INTERRUPTION_DETAILS - size))
             },
-            stability = stability.snapshot()
+            stability = stability.snapshot(),
+            stabilityEvidence = evidence.snapshot().takeIf { stabilityIdentity != null },
+            stabilityMemory = memoryResult.takeIf { stabilityIdentity != null }
         )
     }
 
-    private fun startInterruption(at: Long, trigger: LivePlaybackInterruptionTrigger) {
+    private fun startInterruption(at: Long, trigger: LivePlaybackInterruptionTrigger, bufferMs: Long? = null) {
         if (!playbackConfirmed || interruption != null) return
         val current = Interruption(at, if (history != null) wallTimeMs() else 0L, trigger)
         interruption = current
+        evidence.begin(trigger, bufferMs)
         if (interruptionCount < Int.MAX_VALUE) interruptionCount++
         saveInterruption(current, at, isStart = true)
     }
@@ -224,6 +267,7 @@ internal class LivePlaybackHealthSession(
         val current = interruption ?: return
         interruption = null
         val summary = current.snapshot(at, outcome)
+        evidence.end(summary)
         recentInterruptions.addFirst(summary)
         if (recentInterruptions.size > MAX_INTERRUPTION_DETAILS) recentInterruptions.removeLast()
         history?.record(current.historyKey, current.historyEntry(wallTimeMs(), summary), isStart = false)
@@ -330,8 +374,11 @@ internal class LivePlaybackHealthSession(
 internal class LivePlaybackHealthRecorder(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private val sessions = ArrayDeque<LivePlaybackHealthSession>()
 
-    @Synchronized fun begin(history: LivePlaybackHistorySink? = null): LivePlaybackHealthSession {
-        val session = LivePlaybackHealthSession(nowMs, history = history)
+    @Synchronized fun begin(history: LivePlaybackHistorySink? = null,
+        identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null,
+        captionTap: Boolean = false): LivePlaybackHealthSession {
+        val session = LivePlaybackHealthSession(nowMs, history = history, stabilityIdentity = identity,
+            memorySink = memory, captionTap = captionTap)
         sessions.addFirst(session)
         while (sessions.size > LIMIT) sessions.removeLast()
         return session
@@ -348,7 +395,8 @@ internal object LivePlaybackHealthJournal {
     @Volatile private var history: LivePlaybackHistorySink? = null
 
     fun attachHistory(sink: LivePlaybackHistorySink) { history = sink }
-    fun begin() = recorder.begin(history)
+    fun begin(identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null, captionTap: Boolean = false) =
+        recorder.begin(history, identity, memory, captionTap)
     fun snapshot(): List<LivePlaybackHealthSummary> = recorder.snapshot()
     fun clear() {
         recorder.clear()

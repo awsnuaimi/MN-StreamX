@@ -25,6 +25,8 @@ import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackError
 import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackErrorOrigin
 import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthJournal
 import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthSession
+import mnstudio.apps.mnstreamx.domain.performance.StabilityConnection
+import mnstudio.apps.mnstreamx.domain.performance.StabilityIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,6 +63,8 @@ internal class PlayerPlaybackSession(
     private var wasLive = true
     private var shouldPlay = true
     private var health: LivePlaybackHealthSession? = null
+    private var stabilityConnection = StabilityConnection.UNKNOWN
+    private var stabilityNetworkHandle: Long? = null
     private val recovery = LiveRecoveryController(
         scope = scope,
         onState = { state ->
@@ -145,7 +149,7 @@ internal class PlayerPlaybackSession(
                 } else if (!player.isPlaying) {
                     if (player.playbackState == Player.STATE_BUFFERING) {
                         onBuffering(channel, true)
-                        health?.buffering()
+                        health?.buffering(player.totalBufferedDuration)
                     }
                     recovery.awaitingPlayback()
                 }
@@ -153,14 +157,35 @@ internal class PlayerPlaybackSession(
         }.also(current::addListener)
         current.playWhenReady = shouldPlay
         val recovering = recovery.resume()
-        networkJob = scope.launch { network.collect(recovery::networkChanged) }
+        networkJob = scope.launch {
+            network.collect { value ->
+                val handle = (value as? PlaybackConnection.Online)?.networkHandle
+                if (stabilityNetworkHandle != null && handle != stabilityNetworkHandle) {
+                    health?.stabilityConnectionChanged(StabilityConnection.UNKNOWN)
+                }
+                stabilityNetworkHandle = handle
+                stabilityConnection = when (value) {
+                    PlaybackConnection.Unknown -> StabilityConnection.UNKNOWN
+                    PlaybackConnection.Offline -> StabilityConnection.OFFLINE
+                    is PlaybackConnection.Online -> if (value.validated) StabilityConnection.VALIDATED else StabilityConnection.UNVALIDATED
+                }
+                health?.stabilityConnectionChanged(stabilityConnection)
+                recovery.networkChanged(value)
+            }
+        }
         if (!recovering) playSelection(resume = true)
     }
 
     private fun playSelection(resume: Boolean, automatic: Boolean = false) {
         val created = player ?: return
         if (!isSelected(channel)) return
-        val measurement = health ?: LivePlaybackHealthJournal.begin().also { health = it }
+        val measurement = health ?: LivePlaybackHealthJournal.begin(
+            StabilityIdentity.from(channel.streamUrl, channel.id, captionAudio != null),
+            controller.stabilityMemory, captionAudio != null
+        ).also {
+            health = it
+            it.stabilityConnectionChanged(stabilityConnection)
+        }
         if (automatic) measurement.retry()
         listener?.let(created::removeListener)
         listener = null
@@ -201,7 +226,7 @@ internal class PlayerPlaybackSession(
                     previousVideoCounters = null
                     previousRenderedFrames = 0
                     if (playbackAllowed && currentItem && created.playbackState != Player.STATE_BUFFERING) {
-                        measurement.observeOutput(false)
+                        measurement.observeOutput(false, created.totalBufferedDuration)
                     } else {
                         measurement.resetOutputProbe()
                     }
@@ -225,7 +250,7 @@ internal class PlayerPlaybackSession(
                         onError(selected, null)
                     }
                 } else {
-                    measurement.observeOutput(false)
+                    measurement.observeOutput(false, created.totalBufferedDuration)
                     recovery.awaitingPlayback()
                 }
                 previousPosition = position
@@ -247,7 +272,7 @@ internal class PlayerPlaybackSession(
                 val buffering = playbackState == Player.STATE_BUFFERING
                 val showBuffering = buffering && created.canPlayLive()
                 onBuffering(selected, showBuffering)
-                if (showBuffering) health?.buffering() else health?.bufferEnded()
+                if (showBuffering) health?.buffering(created.totalBufferedDuration) else health?.bufferEnded()
                 if (playbackState == Player.STATE_ENDED && created.playWhenReady) {
                     streamEnded()
                 } else if (buffering) {
@@ -353,6 +378,8 @@ internal class PlayerPlaybackSession(
         health?.finish(); health = null
         started = false; generation++
         networkJob?.cancel(); networkJob = null
+        stabilityConnection = StabilityConnection.UNKNOWN
+        stabilityNetworkHandle = null
         recovery.suspendForBackground()
         stopProgressMonitor()
         player?.let { current ->

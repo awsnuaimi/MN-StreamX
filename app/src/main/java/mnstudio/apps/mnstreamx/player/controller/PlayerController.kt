@@ -7,6 +7,9 @@ import androidx.media3.exoplayer.ExoPlayer
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlayerController(context: Context) {
     private val manager = ExoPlayerManager(context.applicationContext)
+    internal val stabilityMemory by lazy {
+        mnstudio.apps.mnstreamx.data.diagnostics.DeviceStabilityMemory.forApp(context.applicationContext)
+    }
     val player: ExoPlayer? get() = manager.player
 
     fun configureCaptionAudio(tap: mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap?) = manager.configureCaptionAudio(tap)
