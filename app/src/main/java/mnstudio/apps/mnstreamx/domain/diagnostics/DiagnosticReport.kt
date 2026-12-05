@@ -59,6 +59,11 @@ object DiagnosticReport {
                     "STABILITY S2 observes only: validated-network progress, low buffer at incident onset, separate connection/access signals. Score is per channel, stream format and caption tap, not a server verdict. provider_5xx_channels counts distinct channels over 30 min; identifiers are never exported.",
                     "STABILITY S2 beobachtet nur: Fortschritt bei validiertem Netz, niedriger Puffer beim Störungsbeginn, getrennte Netz-/Zugriffssignale. Wert je Kanal, Streamformat und Untertitel-Audioabgriff; kein Serverurteil. provider_5xx_channels zählt verschiedene Kanäle in 30 Min.; keine Kennungen im Bericht."
                 ))
+                appendLine(text.text(
+                    "S3: القيم الزمنية المطلوبة وليست ضماناً للمخزن الفعلي؛ هدف 24 MiB ليس سقف RAM صارماً. التراجع للملف العادي عند ضغط الموارد دون إعادة اتصال.",
+                    "S3: requested media-buffer targets, not guaranteed occupancy; 24 MiB is not a hard RAM cap. Resource pressure restores normal without reconnect.",
+                    "S3: angeforderte Pufferziele, keine garantierte Füllung; 24 MiB ist keine harte RAM-Grenze. Bei Ressourcenknappheit Normalprofil ohne Neuverbindung."
+                ))
                 if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
                     appendLine(text.text(
                         "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
@@ -91,6 +96,14 @@ object DiagnosticReport {
                         appendLine("  LIVE_STABILITY_MEMORY | status=${m.status} | prior_score=${m.priorScore ?: "-"}" +
                             " | score=${m.score ?: "-"} | recommend=${m.recommendation}" +
                             " | provider_5xx_channels=${m.provider5xxChannels} | recent_offline=${m.recentOffline}")
+                    }
+                    item.bufferDecision?.let { decision ->
+                        val profile = decision.effective
+                        appendLine("  LIVE_BUFFER_PROFILE | prior_score=${decision.priorScore ?: "-"}" +
+                            " | requested=${decision.requested} | initial=${decision.initial} | effective=$profile | reason=${decision.reason}" +
+                            " | downgraded=${decision.downgraded} | start_ms=${profile.startMs}" +
+                            " | min_ms=${profile.minMs} | max_ms=${profile.maxMs}" +
+                            " | resume_ms=${profile.resumeMs}/${profile.repeatMs}/${profile.frequentMs} | target_mib=24")
                     }
                     item.interruptions.take(detailLimit).forEachIndexed { number, incident ->
                         appendInterruption(incident, "  ${number + 1}. ")

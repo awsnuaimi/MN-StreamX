@@ -46,7 +46,7 @@ class LiveStabilityMemoryReportTest {
                 604_800_000L, 604_800_000L, 604_800_000L, 1_000_000L, 1_000_000_000_000L, 604_800_000L),
             StabilityEvidence(true, 604_800_000L, 1_000_000, 1_000_000, 1_000_000, 1_000_000,
                 1_000_000, 1_000_000, 1_000_000), StabilityMemoryResult(StabilityMemoryStatus.SAVED,
-                100, 40, StabilityRecommendation.MAXIMUM, 64, true))
+                100, 40, StabilityRecommendation.MAXIMUM, 64, true), LiveBufferDecisionSnapshot(43, LiveBufferProfile.HIGH, LiveBufferProfile.HIGH, BufferDecisionReason.LEARNED_WEAK, false))
         val events = List(64) { DiagnosticEvent(it.toLong(), Long.MAX_VALUE, DiagnosticArea.CONNECTION,
             DiagnosticIssue.TLS, "a".repeat(64), 1_000_000, 599) }
         val checks = List(12) { DiagnosticCheck(DiagnosticArea.SERIES_CATALOG, DiagnosticStatus.NOTICE,
@@ -65,6 +65,7 @@ class LiveStabilityMemoryReportTest {
                 val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, checks, events, language)
                 assertEquals(8, Regex("LIVE_STABILITY_MEMORY [|]").findAll(report).count())
                 assertEquals(96, Regex("C".repeat(32)).findAll(report).count())
+                assertEquals(8, Regex("LIVE_BUFFER_PROFILE [|]").findAll(report).count())
                 assertTrue(report.toByteArray().size <= DiagnosticReport.MAX_BYTES)
             }
         } finally { CaptionDiagnosticJournal.clear() }

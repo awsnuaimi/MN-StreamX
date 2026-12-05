@@ -9,9 +9,15 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
+import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferLoading
+import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 
 /** The selection key is shared only by media items created for the same channel selection. */
-internal class LiveBufferAttempt(val selection: Any, val afterInterruption: Boolean)
+internal class LiveBufferAttempt(val selection: Any, val afterInterruption: Boolean,
+    val decision: AdaptiveBufferDecision? = null) {
+    fun profile() = decision?.profile() ?: LiveBufferProfile.NORMAL
+}
 
 /** One instance per live player. All state is owned by the playback thread. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -37,6 +43,11 @@ internal class LiveLoadControl(
     private var lastResumeTargetMs = LivePlaybackTuning.REBUFFER_MS
     private var pendingTargetMs: Int? = null
     private var pendingSinceMs = 0L
+    private var pendingOrdinaryStart = false
+    private var startProfile = LiveBufferProfile.NORMAL
+    private var loadingAttempt: LiveBufferAttempt? = null
+    private var loadingProfile = LiveBufferProfile.NORMAL
+    private var adaptiveLoading = false
 
     override fun onPrepared(playerId: PlayerId) {
         resetAttempt()
@@ -56,7 +67,29 @@ internal class LiveLoadControl(
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         if (!parameters.playWhenReady) pendingTargetMs = null
-        return super.shouldContinueLoading(parameters)
+        // Keep the original loader's private state up to date for normal streams and
+        // for a pressure-triggered downgrade. All adaptive state is per attempt.
+        val normalLoading = super.shouldContinueLoading(parameters)
+        val attempt = windowFor(parameters)?.mediaItem?.localConfiguration?.tag as? LiveBufferAttempt
+        val profile = attempt?.profile() ?: LiveBufferProfile.NORMAL
+        if (attempt !== loadingAttempt || profile != loadingProfile) {
+            loadingAttempt = attempt
+            loadingProfile = profile
+            adaptiveLoading = normalLoading
+        }
+        if (profile == LiveBufferProfile.NORMAL) return normalLoading
+        adaptiveLoading = AdaptiveBufferLoading.shouldLoad(parameters.bufferedDurationUs,
+            parameters.playbackSpeed, allocator.totalBytesAllocated, LivePlaybackTuning.TARGET_BUFFER_BYTES,
+            profile, adaptiveLoading)
+        return adaptiveLoading
+    }
+
+    private fun windowFor(parameters: LoadControl.Parameters): Timeline.Window? {
+        val timeline = parameters.timeline
+        val index = timeline.getIndexOfPeriod(parameters.mediaPeriodId.periodUid)
+        return if (index != C.INDEX_UNSET) {
+            timeline.getWindow(timeline.getPeriod(index, period).windowIndex, window)
+        } else null
     }
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
@@ -65,14 +98,8 @@ internal class LiveLoadControl(
             return super.shouldStartPlayback(parameters)
         }
 
-        val timeline = parameters.timeline
         val periodUid = parameters.mediaPeriodId.periodUid
-        val periodIndex = timeline.getIndexOfPeriod(periodUid)
-        val currentWindow = if (periodIndex != C.INDEX_UNSET) {
-            timeline.getWindow(timeline.getPeriod(periodIndex, period).windowIndex, window)
-        } else {
-            null
-        }
+        val currentWindow = windowFor(parameters)
         val attempt = currentWindow?.mediaItem?.localConfiguration?.tag as? LiveBufferAttempt
         val currentWindowUid = currentWindow?.uid ?: periodUid
         if (attempt !== bufferAttempt || (attempt == null && windowUid != currentWindowUid)) {
@@ -83,29 +110,41 @@ internal class LiveLoadControl(
             recoveryStartBuffered = false
         }
 
+        val profile = attempt?.profile() ?: LiveBufferProfile.NORMAL
+        if (profile != startProfile) {
+            startProfile = profile
+            pendingTargetMs = null
+            resetRebufferHistory()
+        }
         val recoveryStart = attempt?.afterInterruption == true && !recoveryStartBuffered
-        if (!parameters.rebuffering && !recoveryStart) {
+        val ordinaryStart = !parameters.rebuffering && !recoveryStart
+        if (ordinaryStart && profile == LiveBufferProfile.NORMAL) {
             pendingTargetMs = null
             return super.shouldStartPlayback(parameters)
         }
 
         val now = nowMs()
-        val targetMs = pendingTargetMs ?: rebufferTargetMs(now).also {
+        if (pendingTargetMs != null && pendingOrdinaryStart != ordinaryStart) pendingTargetMs = null
+        pendingOrdinaryStart = ordinaryStart
+        val targetMs = pendingTargetMs ?: (if (ordinaryStart) profile.startMs else rebufferTargetMs(now, profile)).also {
             pendingTargetMs = it
             pendingSinceMs = now
         }
         // An isolated reconnect can start quickly. Its resume still counts toward a later interruption.
-        val fastRecoveryStart = recoveryStart && !parameters.rebuffering && targetMs == LivePlaybackTuning.REBUFFER_MS
+        val fastRecoveryStart = profile == LiveBufferProfile.NORMAL && recoveryStart &&
+            !parameters.rebuffering && targetMs == LivePlaybackTuning.REBUFFER_MS
         if (fastRecoveryStart) {
             if (!super.shouldStartPlayback(parameters)) return false
-        } else if (!hasEnoughToResume(parameters, currentWindow, targetMs, now)) {
+        } else if (!hasEnoughToResume(parameters, currentWindow, targetMs, now, profile)) {
             return false
         }
 
         pendingTargetMs = null
         if (recoveryStart) recoveryStartBuffered = true
-        lastResumeMs = now
-        lastResumeTargetMs = targetMs
+        if (!ordinaryStart) {
+            lastResumeMs = now
+            lastResumeTargetMs = targetMs
+        }
         return true
     }
 
@@ -113,7 +152,8 @@ internal class LiveLoadControl(
         parameters: LoadControl.Parameters,
         currentWindow: Timeline.Window?,
         targetMs: Int,
-        now: Long
+        now: Long,
+        profile: LiveBufferProfile
     ): Boolean {
         val targetUs = Util.msToUs(targetMs.toLong())
         // The source's target offset describes its preferred latency. Use the live window
@@ -126,12 +166,16 @@ internal class LiveLoadControl(
         }
         val mediaTargetUs = minOf(
             Util.getMediaDurationForPlayoutDuration(targetUs, parameters.playbackSpeed),
-            Util.msToUs(LivePlaybackTuning.MAX_BUFFER_MS.toLong()),
+            Util.msToUs(profile.maxMs.toLong()),
             windowLimitUs
         )
-        if (parameters.bufferedDurationUs < mediaTargetUs &&
-            allocator.totalBytesAllocated < LivePlaybackTuning.TARGET_BUFFER_BYTES
-        ) {
+        if (parameters.bufferedDurationUs < mediaTargetUs) {
+            if (allocator.totalBytesAllocated >= LivePlaybackTuning.TARGET_BUFFER_BYTES) {
+                // Preserve normal behavior; adaptive never starts with an empty buffer
+                // solely because the byte target has been reached.
+                return profile == LiveBufferProfile.NORMAL || parameters.bufferedDurationUs >=
+                    minOf(mediaTargetUs, Util.msToUs(LivePlaybackTuning.START_BUFFER_MS.toLong()))
+            }
             // If the live edge is too close to build the extra cushion, resume using
             // Media3's normal threshold after a bounded wait once rendering can proceed.
             val fallbackUs = minOf(mediaTargetUs, Util.msToUs(LivePlaybackTuning.START_BUFFER_MS.toLong()))
@@ -141,16 +185,10 @@ internal class LiveLoadControl(
         return true
     }
 
-    private fun rebufferTargetMs(now: Long): Int {
-        val lastResume = lastResumeMs ?: return LivePlaybackTuning.REBUFFER_MS
-        if (now - lastResume >= LivePlaybackTuning.REBUFFER_REPEAT_WINDOW_MS) {
-            return LivePlaybackTuning.REBUFFER_MS
-        }
-        return if (lastResumeTargetMs == LivePlaybackTuning.REBUFFER_MS) {
-            LivePlaybackTuning.REPEATED_REBUFFER_MS
-        } else {
-            LivePlaybackTuning.FREQUENT_REBUFFER_MS
-        }
+    private fun rebufferTargetMs(now: Long, profile: LiveBufferProfile): Int {
+        val lastResume = lastResumeMs ?: return profile.resumeMs
+        if (now - lastResume >= LivePlaybackTuning.REBUFFER_REPEAT_WINDOW_MS) return profile.resumeMs
+        return if (lastResumeTargetMs == profile.resumeMs) profile.repeatMs else profile.frequentMs
     }
 
     private fun resetRebufferHistory() {
@@ -163,5 +201,8 @@ internal class LiveLoadControl(
         windowUid = null
         pendingTargetMs = null
         recoveryStartBuffered = false
+        loadingAttempt = null
+        loadingProfile = LiveBufferProfile.NORMAL
+        adaptiveLoading = false
     }
 }

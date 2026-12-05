@@ -1,15 +1,42 @@
 package mnstudio.apps.mnstreamx.player.controller
 
+import android.app.ActivityManager
 import android.content.Context
+import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
+import mnstudio.apps.mnstreamx.domain.performance.BufferResources
+import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
+import mnstudio.apps.mnstreamx.domain.performance.StabilityIdentity
+import mnstudio.apps.mnstreamx.domain.performance.StabilityRecommendation
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlayerController(context: Context) {
-    private val manager = ExoPlayerManager(context.applicationContext)
-    internal val stabilityMemory by lazy {
-        mnstudio.apps.mnstreamx.data.diagnostics.DeviceStabilityMemory.forApp(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val manager = ExoPlayerManager(appContext)
+    // Starts the existing IO worker early, without blocking player initialization.
+    internal val stabilityMemory = mnstudio.apps.mnstreamx.data.diagnostics.DeviceStabilityMemory.forApp(appContext)
+    private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+
+    internal fun bufferDecision(identity: StabilityIdentity?): AdaptiveBufferDecision {
+        val learned = identity?.let(stabilityMemory::lookup)
+        val adaptive = learned?.recommendation in setOf(StabilityRecommendation.HIGH, StabilityRecommendation.MAXIMUM)
+        return AdaptiveBufferDecision.select(identity != null, learned, if (adaptive) resources() else null)
     }
+
+    internal fun checkBufferMemory(decision: AdaptiveBufferDecision) {
+        if (decision.profile() != LiveBufferProfile.NORMAL) decision.checkResources(resources())
+    }
+
+    private fun resources(): BufferResources? = try {
+        activityManager?.let { manager ->
+            val info = ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(info)
+            val runtime = Runtime.getRuntime()
+            BufferResources(info.availMem, info.threshold, info.lowMemory,
+                runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory()))
+        }
+    } catch (_: RuntimeException) { null }
     val player: ExoPlayer? get() = manager.player
 
     fun configureCaptionAudio(tap: mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap?) = manager.configureCaptionAudio(tap)

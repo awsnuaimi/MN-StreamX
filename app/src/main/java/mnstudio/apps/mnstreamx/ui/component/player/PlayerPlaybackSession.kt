@@ -27,6 +27,8 @@ import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthJournal
 import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthSession
 import mnstudio.apps.mnstreamx.domain.performance.StabilityConnection
 import mnstudio.apps.mnstreamx.domain.performance.StabilityIdentity
+import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
+import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -63,6 +65,7 @@ internal class PlayerPlaybackSession(
     private var wasLive = true
     private var shouldPlay = true
     private var health: LivePlaybackHealthSession? = null
+    private var bufferDecision: AdaptiveBufferDecision? = null
     private var stabilityConnection = StabilityConnection.UNKNOWN
     private var stabilityNetworkHandle: Long? = null
     private val recovery = LiveRecoveryController(
@@ -179,13 +182,17 @@ internal class PlayerPlaybackSession(
     private fun playSelection(resume: Boolean, automatic: Boolean = false) {
         val created = player ?: return
         if (!isSelected(channel)) return
-        val measurement = health ?: LivePlaybackHealthJournal.begin(
-            StabilityIdentity.from(channel.streamUrl, channel.id, captionAudio != null),
-            controller.stabilityMemory, captionAudio != null
-        ).also {
-            health = it
-            it.stabilityConnectionChanged(stabilityConnection)
+        val measurement = health ?: run {
+            val identity = StabilityIdentity.from(channel.streamUrl, channel.id, captionAudio != null)
+            val decision = controller.bufferDecision(identity)
+            bufferDecision = decision
+            LivePlaybackHealthJournal.begin(identity, controller.stabilityMemory, captionAudio != null, decision).also {
+                health = it
+                it.stabilityConnectionChanged(stabilityConnection)
+            }
         }
+        val decision = checkNotNull(bufferDecision)
+        controller.checkBufferMemory(decision)
         if (automatic) measurement.retry()
         listener?.let(created::removeListener)
         listener = null
@@ -212,9 +219,17 @@ internal class PlayerPlaybackSession(
             var previousPosition = created.currentPosition
             var previousVideoCounters: DecoderCounters? = null
             var previousRenderedFrames = 0
+            var nextMemoryCheck = SystemClock.elapsedRealtime() + MEMORY_CHECK_MS
             while (true) {
                 delay(PROGRESS_SAMPLE_MS)
                 if (!ownsAttempt()) break
+                if (decision.profile() != LiveBufferProfile.NORMAL) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= nextMemoryCheck) {
+                        nextMemoryCheck = now + MEMORY_CHECK_MS
+                        controller.checkBufferMemory(decision)
+                    }
+                }
                 val position = created.currentPosition
                 val playbackAllowed = created.canPlayLive()
                 val currentItem = created.currentMediaItem?.mediaId == mediaId
@@ -302,7 +317,7 @@ internal class PlayerPlaybackSession(
         onBuffering(selected, showBuffering)
         if (showBuffering) health?.buffering()
         try {
-            val bufferAttempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished)
+            val bufferAttempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision)
             controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, bufferAttempt,
                 measurement.newTransferAttempt()) {
                 if (automatic) scope.launch {
@@ -420,5 +435,6 @@ internal class PlayerPlaybackSession(
 
     private companion object {
         const val PROGRESS_SAMPLE_MS = 1_000L
+        const val MEMORY_CHECK_MS = 5_000L
     }
 }

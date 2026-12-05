@@ -22,16 +22,20 @@ internal class DeviceStabilityMemory private constructor(context: Context) : Sta
     private val atomic by lazy { AtomicFile(context.noBackupFilesDir.resolve("live_stability_s2.bin")) }
     private data class Update(val key: StabilityIdentity, val evidence: StabilityEvidence,
         val complete: (StabilityMemoryResult) -> Unit)
+    @Volatile private var published: StabilityLedgerState? = null
     private val queue = Channel<Update>(64)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     init {
         scope.launch {
             val ledger = StabilityLedger(read())
+            published = ledger.state()
             for (update in queue) {
                 val result = ledger.update(update.key, update.evidence, System.currentTimeMillis())
+                val state = ledger.state()
+                published = state
                 val status = when {
                     !update.evidence.useful -> StabilityMemoryStatus.SKIPPED
-                    write(ledger.state()) -> StabilityMemoryStatus.SAVED
+                    write(state) -> StabilityMemoryStatus.SAVED
                     else -> StabilityMemoryStatus.MEMORY_ONLY
                 }
                 update.complete(result.copy(status = status))
@@ -40,6 +44,10 @@ internal class DeviceStabilityMemory private constructor(context: Context) : Sta
     }
     override fun submit(key: StabilityIdentity, evidence: StabilityEvidence,
         complete: (StabilityMemoryResult) -> Unit): Boolean = queue.trySend(Update(key, evidence, complete)).isSuccess
+
+    fun lookup(key: StabilityIdentity): StabilityMemoryResult? = published?.let {
+        StabilityLedger.recommendation(it, key, System.currentTimeMillis())
+    }
 
     private fun read(): StabilityLedgerState = try {
         atomic.openRead().use {

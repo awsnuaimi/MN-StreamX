@@ -183,24 +183,42 @@ internal class StabilityLedger(initial: StabilityLedgerState = StabilityLedgerSt
             offlineAt = maxOf(offlineAt ?: at, at)
         }
         prune(now)
-        val current = profiles[key.profile]?.let { decay(it, now) }
-        val currentScore = score(current)
-        return StabilityMemoryResult(StabilityMemoryStatus.SAVED, prior, currentScore,
-            when {
-                currentScore == null -> StabilityRecommendation.UNKNOWN
-                currentScore <= 40 -> StabilityRecommendation.MAXIMUM
-                currentScore <= 64 -> StabilityRecommendation.HIGH
-                currentScore >= 80 && (current?.observedMs ?: 0L) >= 120_000L -> StabilityRecommendation.NORMAL
-                else -> StabilityRecommendation.UNKNOWN
-            }, serverEvents.count { it.endpoint == key.endpoint }, offlineAt != null)
+        return lookup(key, now).copy(status = StabilityMemoryStatus.SAVED, priorScore = prior)
     }
 
-    private fun score(value: StabilityRisk?): Int? = value?.takeIf { it.observedMs >= 120_000 || it.points >= 36 }
-        ?.let { (100.0 - it.points).roundToInt().coerceIn(0, 100) }
-    private fun decay(value: StabilityRisk, now: Long): StabilityRisk {
-        val factor = stabilityDecay(value.updatedAt, now)
-        return StabilityRisk(value.points * factor, (value.observedMs * factor).toLong(), now)
+    fun lookup(key: StabilityIdentity, now: Long): StabilityMemoryResult =
+        recommendation(state(), key, now)
+
+    companion object {
+        const val HALF_LIFE = 30 * 60 * 1_000L
+        const val TTL = 6 * 60 * 60 * 1_000L
+        const val MAX_PROFILES = 128
+        const val MAX_SERVER_EVENTS = 64
+
+        /** Reads an immutable published state without refreshing TTL or changing any score. */
+        fun recommendation(state: StabilityLedgerState, key: StabilityIdentity, now: Long): StabilityMemoryResult {
+            val current = state.profiles[key.profile]?.takeIf { now - it.updatedAt in 0..TTL }
+                ?.let { decay(it, now) }
+            val currentScore = score(current)
+            return StabilityMemoryResult(StabilityMemoryStatus.ACTIVE, currentScore, currentScore,
+                when {
+                    currentScore == null -> StabilityRecommendation.UNKNOWN
+                    currentScore <= 40 -> StabilityRecommendation.MAXIMUM
+                    currentScore <= 64 -> StabilityRecommendation.HIGH
+                    currentScore >= 80 && (current?.observedMs ?: 0L) >= 120_000L -> StabilityRecommendation.NORMAL
+                    else -> StabilityRecommendation.UNKNOWN
+                }, state.serverEvents.count { it.endpoint == key.endpoint && now - it.at in 0..HALF_LIFE },
+                state.offlineAt?.let { now - it in 0..HALF_LIFE } == true)
+        }
+
+        private fun score(value: StabilityRisk?): Int? = value?.takeIf { it.observedMs >= 120_000 || it.points >= 36 }
+            ?.let { (100.0 - it.points).roundToInt().coerceIn(0, 100) }
+        private fun decay(value: StabilityRisk, now: Long): StabilityRisk {
+            val factor = stabilityDecay(value.updatedAt, now)
+            return StabilityRisk(value.points * factor, (value.observedMs * factor).toLong(), now)
+        }
     }
+
     private fun prune(now: Long) {
         profiles.entries.removeAll { now - it.value.updatedAt !in 0..TTL }
         while (profiles.size > MAX_PROFILES) profiles.remove(profiles.minByOrNull { it.value.updatedAt }!!.key)
@@ -210,12 +228,6 @@ internal class StabilityLedger(initial: StabilityLedgerState = StabilityLedgerSt
     }
     fun state() = StabilityLedgerState(profiles.toMap(), serverEvents.toList(), offlineAt)
 
-    companion object {
-        const val HALF_LIFE = 30 * 60 * 1_000L
-        const val TTL = 6 * 60 * 60 * 1_000L
-        const val MAX_PROFILES = 128
-        const val MAX_SERVER_EVENTS = 64
-    }
 }
 
 private fun stabilityDecay(at: Long, now: Long): Double =

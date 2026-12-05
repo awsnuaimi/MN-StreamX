@@ -17,7 +17,8 @@ data class LivePlaybackHealthSummary(
     val interruptions: List<LivePlaybackInterruption> = emptyList(),
     val stability: LiveStabilitySummary? = null,
     val stabilityEvidence: StabilityEvidence? = null,
-    val stabilityMemory: StabilityMemoryResult? = null
+    val stabilityMemory: StabilityMemoryResult? = null,
+    val bufferDecision: LiveBufferDecisionSnapshot? = null
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -60,7 +61,8 @@ internal class LivePlaybackHealthSession(
     private val wallTimeMs: () -> Long = System::currentTimeMillis,
     private val stabilityIdentity: StabilityIdentity? = null,
     private val memorySink: StabilityMemorySink? = null,
-    captionTap: Boolean = false
+    captionTap: Boolean = false,
+    private val bufferDecision: AdaptiveBufferDecision? = null
 ) {
     private val stability = LiveStabilityTelemetry(nowMs)
     private val evidence = StabilityEvidenceCollector(captionTap, wallTimeMs)
@@ -250,7 +252,8 @@ internal class LivePlaybackHealthSession(
             },
             stability = stability.snapshot(),
             stabilityEvidence = evidence.snapshot().takeIf { stabilityIdentity != null },
-            stabilityMemory = memoryResult.takeIf { stabilityIdentity != null }
+            stabilityMemory = memoryResult.takeIf { stabilityIdentity != null },
+            bufferDecision = bufferDecision?.snapshot()
         )
     }
 
@@ -376,9 +379,9 @@ internal class LivePlaybackHealthRecorder(private val nowMs: () -> Long = { Syst
 
     @Synchronized fun begin(history: LivePlaybackHistorySink? = null,
         identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null,
-        captionTap: Boolean = false): LivePlaybackHealthSession {
+        captionTap: Boolean = false, bufferDecision: AdaptiveBufferDecision? = null): LivePlaybackHealthSession {
         val session = LivePlaybackHealthSession(nowMs, history = history, stabilityIdentity = identity,
-            memorySink = memory, captionTap = captionTap)
+            memorySink = memory, captionTap = captionTap, bufferDecision = bufferDecision)
         sessions.addFirst(session)
         while (sessions.size > LIMIT) sessions.removeLast()
         return session
@@ -395,8 +398,8 @@ internal object LivePlaybackHealthJournal {
     @Volatile private var history: LivePlaybackHistorySink? = null
 
     fun attachHistory(sink: LivePlaybackHistorySink) { history = sink }
-    fun begin(identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null, captionTap: Boolean = false) =
-        recorder.begin(history, identity, memory, captionTap)
+    fun begin(identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null, captionTap: Boolean = false,
+        bufferDecision: AdaptiveBufferDecision? = null) = recorder.begin(history, identity, memory, captionTap, bufferDecision)
     fun snapshot(): List<LivePlaybackHealthSummary> = recorder.snapshot()
     fun clear() {
         recorder.clear()
