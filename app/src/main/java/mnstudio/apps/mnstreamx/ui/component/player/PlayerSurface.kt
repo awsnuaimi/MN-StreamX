@@ -100,9 +100,10 @@ fun PlayerSurface(
         onDispose { if (handle.cancelRecoveryAction === cancel) handle.cancelRecoveryAction = null }
     }
 
-    LaunchedEffect(session, generatedAudio) { session.configureCaptionAudio(if (generatedAudio) audioTap else null) }
-    DisposableEffect(session.player, generatedAudio) {
-        reportCaptionBinding(session.player, if (generatedAudio) audioTap else null)
+    val installedAudio = rememberInstalledCaptionAudio(session, if (generatedAudio) audioTap else null,
+        session::configureCaptionAudio)
+    DisposableEffect(session.player, installedAudio) {
+        reportCaptionBinding(if (installedAudio != null) session.player else null, installedAudio)
         onDispose { reportCaptionBinding(null, null) }
     }
 

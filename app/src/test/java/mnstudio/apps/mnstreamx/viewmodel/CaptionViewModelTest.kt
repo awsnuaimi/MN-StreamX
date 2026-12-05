@@ -1,6 +1,7 @@
 package mnstudio.apps.mnstreamx.viewmodel
 
 import androidx.lifecycle.ViewModelStore
+import mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.*
 import mnstudio.apps.mnstreamx.domain.repository.*
@@ -98,6 +99,49 @@ class CaptionViewModelTest {
         vm.save(CaptionSettings(mode = CaptionMode.GENERATED, translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
         runCurrent(); assertEquals(0, starts); assertEquals(1, arms)
         repository.values.value = checkNotNull(repository.saved); runCurrent(); assertEquals(1, starts)
+    }
+    @Test fun fixedPolishInitializationSurvivesFirstTrackMetadataAndEmptyRendererFlushes() = runTest(dispatcher) {
+        val repository = Repository().apply { values.value = CaptionSettings(mode = CaptionMode.GENERATED,
+            translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK) }
+        var starts = 0; var cancelled = 0
+        val runner = object : PolishCaptionRunner {
+            override fun arm() = true
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) {
+                starts++; publish(CaptionPipelineState(CaptionProgress(CaptionStatus.LOADING)))
+                try { awaitCancellation() } finally { cancelled++ }
+            }
+        }
+        val vm = model(repository, runner); val tap = CaptionAudioTap(); runCurrent()
+        // Same player/media throughout. This reproduces the binding's existing PCM-epoch contract.
+        backgroundScope.launch { tap.epoch.collect { vm.bind(tap, "same-media:$it") } }
+        runCurrent(); assertEquals(1, starts)
+        tap.sourceLanguage("pl"); runCurrent()
+        repeat(3) { tap.discontinuity() }; runCurrent()
+        assertEquals(1, starts); assertEquals(0, cancelled)
+        assertEquals(CaptionStatus.LOADING, vm.generated.value.progress.status)
+    }
+    @Test fun aDiscontinuityAfterDeliveredAudioStillInvalidatesOldInference() = runTest(dispatcher) {
+        val repository = Repository().apply { values.value = CaptionSettings(mode = CaptionMode.GENERATED,
+            translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK) }
+        var starts = 0; var cancelled = 0
+        val runner = object : PolishCaptionRunner {
+            override fun arm() = true
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) {
+                starts++
+                try { awaitCancellation() } finally { cancelled++ }
+            }
+        }
+        val vm = model(repository, runner); val tap = CaptionAudioTap(); runCurrent()
+        backgroundScope.launch { tap.epoch.collect { vm.bind(tap, "same-media:$it") } }
+        runCurrent()
+        tap.limitWindow(2000)
+        val feed = tap.openBuffered()
+        tap.accept(java.nio.ByteBuffer.allocate(64000), 0, PcmFormat(16000, 1, 2))
+        tap.discontinuity(); runCurrent()
+        assertEquals(2, starts); assertEquals(1, cancelled)
+        feed.close()
     }
     @Test fun restoringPolishSettingsWaitsForAnExplicitUserAction() = runTest(dispatcher) {
         val repository = Repository().apply {

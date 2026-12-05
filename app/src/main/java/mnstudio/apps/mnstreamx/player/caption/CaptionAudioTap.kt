@@ -11,6 +11,7 @@ class CaptionAudioTap : CaptionAudioInput {
         val queue = if (buffered) CaptionAudioBuffer.polish() else CaptionAudioBuffer.latest()
         var format: PcmFormat? = null
         var assembler: PcmWindowAssembler? = null
+        var delivered = false
     }
     @Volatile private var active: Receiver? = null
     @Volatile private var windowMillis = 5000
@@ -18,14 +19,17 @@ class CaptionAudioTap : CaptionAudioInput {
         private set
     @Volatile override var languageHint: String? = null
         private set
-    fun sourceLanguage(tag: String?) {
+    @Synchronized fun sourceLanguage(tag: String?) {
         val normalized = mnstudio.apps.mnstreamx.domain.model.CaptionLanguage.fromTag(tag)?.tag
         if (languageHint == normalized) return
         languageHint = normalized
-        changes.value++
+        languageChanges.value++
     }
     private val changes = MutableStateFlow(0L)
     val epoch = changes.asStateFlow()
+    private val languageChanges = MutableStateFlow(0L)
+    /** Track metadata is independent of PCM continuity. Fixed-language speech must not restart on it. */
+    val languageEpoch = languageChanges.asStateFlow()
     override fun limitWindow(millis: Int) {
         windowMillis = millis.coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000)
     }
@@ -33,30 +37,36 @@ class CaptionAudioTap : CaptionAudioInput {
 
     override fun openBuffered(): CaptionFeed = open(true)
 
-    private fun open(buffered: Boolean): CaptionFeed {
+    @Synchronized private fun open(buffered: Boolean): CaptionFeed {
         val receiver = Receiver(buffered)
         active?.queue?.cancel()
         active = receiver
         return CaptionFeed(receiver.queue) {
-            if (active === receiver) active = null
-            receiver.queue.cancel()
+            synchronized(this@CaptionAudioTap) {
+                if (active === receiver) active = null
+                receiver.queue.cancel()
+            }
         }
     }
     fun position(value: Long) { positionUs = value }
-    fun discontinuity() {
+    @Synchronized fun discontinuity() {
         positionUs = Long.MIN_VALUE
         active?.let { receiver ->
             receiver.assembler?.reset()
             while (receiver.queue.tryReceive().isSuccess) { /* Drop audio from the old timeline. */ }
+            // Initial sink configure/flush/reset can precede both the feed and its first window.
+            // No inference state exists for that empty timeline, so it is not a new binding.
+            if (receiver.delivered) { receiver.delivered = false; changes.value++ }
         }
-        changes.value++
     }
-    fun accept(data: ByteBuffer, ptsUs: Long, format: PcmFormat?) {
+    @Synchronized fun accept(data: ByteBuffer, ptsUs: Long, format: PcmFormat?) {
         val receiver = active ?: return
         if (format == null || !format.supported) return
         if (receiver.format != format) {
             receiver.format = format
-            receiver.assembler = PcmWindowAssembler(format) { receiver.queue.trySend(it) }
+            receiver.assembler = PcmWindowAssembler(format) { window ->
+                if (receiver.queue.trySend(window).isSuccess) receiver.delivered = true
+            }
         }
         receiver.assembler?.let { assembler ->
             assembler.limitWindow(windowMillis)

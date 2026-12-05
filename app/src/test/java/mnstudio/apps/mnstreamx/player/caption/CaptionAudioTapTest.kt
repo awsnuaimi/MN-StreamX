@@ -8,6 +8,36 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class CaptionAudioTapTest {
+    @Test fun discoveringTheTrackLanguageDoesNotReplaceThePcmTimeline() {
+        val tap = CaptionAudioTap()
+        val epoch = tap.epoch.value
+        tap.sourceLanguage("pl")
+        assertEquals("pl", tap.languageHint)
+        assertEquals(epoch, tap.epoch.value)
+        tap.sourceLanguage(null)
+        assertNull(tap.languageHint)
+        assertEquals(epoch, tap.epoch.value)
+    }
+    @Test fun rendererStartupFlushesBeforeTheFirstWindowDoNotInvalidateInitialization() {
+        val tap = CaptionAudioTap()
+        repeat(3) { tap.discontinuity() }
+        assertEquals(0L, tap.epoch.value)
+        val feed = tap.openBuffered()
+        repeat(3) { tap.discontinuity() }
+        assertEquals(0L, tap.epoch.value)
+        tap.limitWindow(2000)
+        // A partial window is discarded by a flush, but it never reached inference.
+        tap.accept(ByteBuffer.allocate(16000), 0, PcmFormat(16000, 1, 2))
+        tap.discontinuity()
+        assertEquals(0L, tap.epoch.value)
+        tap.accept(ByteBuffer.allocate(64000), 9_000_000, PcmFormat(16000, 1, 2))
+        assertEquals(9_000_000L, checkNotNull(feed.windows.tryReceive().getOrNull()).startUs)
+        tap.discontinuity()
+        assertEquals(1L, tap.epoch.value)
+        tap.discontinuity()
+        assertEquals("an already cleared timeline must not cause another restart", 1L, tap.epoch.value)
+        feed.close()
+    }
     @Test fun shorterAdaptiveWindowsReachTheRendererWithoutChangingPlaybackPcm() = runTest {
         val tap = CaptionAudioTap()
         val feed = tap.open()
