@@ -10,7 +10,9 @@ object CaptionPresentation {
     private const val DEFAULT_WINDOW_LAG_MS = 8_000L
     /** Future cues wait for the audio clock; delayed cues get a bounded reading period. */
     fun visible(cue: CaptionCue?, positionUs: Long, nowMillis: Long): String {
-        if (cue == null || nowMillis - cue.producedAtMillis !in 0..6500) return ""
+        if (cue == null || nowMillis < cue.producedAtMillis) return ""
+        val until = cue.displayUntilMillis ?: (cue.producedAtMillis + 6501)
+        if (nowMillis >= until) return ""
         if (positionUs != Long.MIN_VALUE && positionUs < cue.startUs) return ""
         return cue.text
     }

@@ -24,6 +24,7 @@ class RootCaptionLabActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val sampler = Executors.newSingleThreadScheduledExecutor()
     private val choices = mutableListOf<Button>()
+    private val liveChoices = mutableListOf<Button>()
     private lateinit var status: TextView
     private lateinit var shareButton: Button
     private lateinit var closeButton: Button
@@ -49,7 +50,7 @@ class RootCaptionLabActivity : Activity() {
         super.onCreate(savedInstanceState); ensureProcess()
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
         val scroll = ScrollView(this).apply { addView(column) }; setContentView(scroll)
-        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Keine Live-Wiedergabe starten.\nTests 1–4: 384 MiB RSS. Test 5: 448 MiB RSS und 352 MiB PSS. Test 5 erhöht die RSS-Grenze nur für diesen Versuch." }
+        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Während Tests 1–5 keine Live-Wiedergabe starten.\nTests 1–4: 384 MiB RSS. Test 5 und der freiwillige Live-Test: 448 MiB RSS und 352 MiB PSS. Der Live-Test bleibt bis zur ausdrücklichen Aktivierung aus." }
         column.addView(status)
         for ((label, mode) in listOf("1. Gemeinsamen Gewichtsspeicher vorbereiten" to "prepare",
             "2. Seriellen Vergleich testen" to "serial-control", "3. Neuen Übersetzungskern testen" to "resident-control",
@@ -57,6 +58,27 @@ class RootCaptionLabActivity : Activity() {
             "5. Sprache + Übersetzung · RSS/PSS-Test" to RootLabMemoryProfile.BUDGETED_MODE)) {
             val button = Button(this).apply { text = label; setOnClickListener { start(mode) } }
             choices += button; column.addView(button)
+        }
+        val help = TextView(this).apply {
+            text = "Nach bestandenem Test 5: einmaligen Live-Test aktivieren, diese Seite schließen und polnische Untertitel → Arabisch neu starten. Danach dieselbe Sendung 5–10 Minuten mit Video prüfen und den normalen Diagnosebericht teilen. Die Aktivierung gilt für einen Untertitelstart; danach gilt wieder der serielle Betrieb. Bei Speicher- oder Zeitüberschreitung endet der Test. Er garantiert weder genaue Übersetzungen noch Sprechertrennung."
+        }
+        column.addView(help)
+        for ((label, enable) in listOf("6. Einmaligen kontinuierlichen Live-Test aktivieren" to true,
+            "7. Live-Test deaktivieren (serieller Betrieb)" to false)) {
+            val button = Button(this).apply {
+                text = label
+                setOnClickListener {
+                    if (!busy) try {
+                        val gate = ResidentLiveGate(root)
+                        if (enable) gate.enable() else gate.disable()
+                        status.append(if (enable) "\nLive-Test aktiviert. Untertitel neu starten." else
+                            "\nLive-Test deaktiviert. Untertitel neu starten.")
+                    } catch (_: Exception) {
+                        status.append("\nAktivierung nicht möglich: zuerst vorbereiten, Vergleich und Test 5 erfolgreich abschließen.")
+                    }
+                }
+            }
+            liveChoices += button; column.addView(button)
         }
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
@@ -79,7 +101,7 @@ class RootCaptionLabActivity : Activity() {
     private fun start(mode: String) {
         if (busy || ran) return
         if (!started.compareAndSet(false, true)) { status.append("\nBitte schließen und erneut öffnen."); return }
-        busy = true; ran = true; choices.forEach { it.isEnabled = false }
+        busy = true; ran = true; choices.forEach { it.isEnabled = false }; liveChoices.forEach { it.isEnabled = false }
         shareButton.isEnabled = false; closeButton.requestFocus()
         status.text = "Versuch läuft: $mode\nBitte warten. Schließen beendet nur diesen Versuchsprozess."
         val limits = RootLabMemoryProfile.forMode(mode)
@@ -119,6 +141,7 @@ class RootCaptionLabActivity : Activity() {
                 }
                 main.post {
                     main.removeCallbacks(timeout); busy = false
+                    liveChoices.forEach { it.isEnabled = true }
                     shareButton.isEnabled = true; shareButton.requestFocus()
                     val value = checkNotNull(data)
                     val pssText = if (value.has("pss_limit_kib")) "\nPSS: ${value.optLong("peak_sampled_pss_kib") / 1024} MiB / ${value.optLong("pss_limit_kib") / 1024} MiB" else ""

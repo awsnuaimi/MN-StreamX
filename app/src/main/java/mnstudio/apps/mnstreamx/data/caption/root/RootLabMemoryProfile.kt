@@ -3,9 +3,9 @@ package mnstudio.apps.mnstreamx.data.caption.root
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridPolicy
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabPolicy
 
-/** Explicit lab-only limits. PSS is proportional accounting, not saved memory.
+/** Explicit experiment limits. PSS is proportional accounting, not saved memory.
  * The budgeted trial raises RSS admission and independently bounds sampled PSS.
- * No production caption path reads this profile. */
+ * Only the lab and explicitly enabled resident live trial use BUDGETED. */
 internal object RootLabMemoryProfile {
     const val BUDGETED_MODE = "continuous-budgeted"
     enum class Limits(val rssKiB: Long, val pssKiB: Long?) {

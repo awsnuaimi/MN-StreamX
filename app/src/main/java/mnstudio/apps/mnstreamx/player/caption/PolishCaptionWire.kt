@@ -21,6 +21,11 @@ internal object PolishCaptionWire {
     private var lastMemory = emptyList<String>()
     private var lastPerformance = emptyList<String>()
     private val performancePatterns = mapOf(
+        "RESIDENT_ROUTE" to Regex("mode=continuous"),
+        "RESIDENT_MEMORY" to Regex("rss_mb=[0-9]{1,6},pss_mb=[0-9]{1,6},hwm_mb=[0-9]{1,6},peak_pss_mb=[0-9]{1,6}"),
+        "RESIDENT_GUARD" to Regex("reason=(rss_limit|pss_limit|system_memory|invalid_memory|projected_rss|projected_pss)"),
+        "RESIDENT_LAG" to Regex("age_ms=[0-9]{1,6},text_ms=[0-9]{1,6}"),
+        "RESIDENT_STOP" to Regex("reason=(memory|lag|failure)"),
         "CAPTION_FAILURE" to Regex("(stage=(SPEECH|TRANSLATION|THROUGHPUT|LAG),type=deadline|type=(timeout|memory|oom|native_link|[A-Za-z][A-Za-z0-9]{0,30}(Exception|Error)))"),
         "DIRECT_REJECT" to Regex("reason=(input_limit|output_limit|no_eos|no_arabic|repetition)"),
         "VOSK_INPUT" to Regex("reason=flat_pcm,audio_ms=[0-9]{1,6}"),
@@ -49,6 +54,10 @@ internal object PolishCaptionWire {
 
     private val groupSummary = Regex("n=[0-9]{1,9},audio_ms=[0-9]{1,12},wall_ms=[0-9]{1,12},ready=[0-9]{1,9}")
     private val summaryPatterns = mapOf(
+        "RESIDENT_WORK_TOTAL" to Regex("audio_ms=[0-9]{1,12},speech_ms=[0-9]{1,12},text_ms=[0-9]{1,12}"),
+        "RESIDENT_CUES_TOTAL" to Regex("attempts=[0-9]{1,9},accepted=[0-9]{1,9},rejected=[0-9]{1,9},queue_drop=[0-9]{1,9}"),
+        "RESIDENT_FLOW_TOTAL" to Regex("reset=[0-9]{1,9},missing_ms=[0-9]{1,12},epoch_drop=[0-9]{1,9}"),
+        "RESIDENT_AGE_TOTAL" to Regex("n=[0-9]{1,9},start_max_ms=[0-9]{1,12},end_max_ms=[0-9]{1,12}"),
         "DIRECT_FRESH_TOTAL" to Regex("groups=[0-9]{1,9},windows=[0-9]{1,12},audio_ms=[0-9]{1,12}"),
         "DIRECT_SIGNAL_TOTAL" to Regex("skipped=[0-9]{1,9},audio_ms=[0-9]{1,12}"),
         "DIRECT_THREE_TOTAL" to groupSummary,
@@ -81,13 +90,16 @@ internal object PolishCaptionWire {
         putStringArrayList("captionTotals", ArrayList(CaptionDiagnosticJournal.summaries()))
     }
 
+    internal fun summaryLine(line: String): Triple<String, Long, String>? {
+        if (line.length > 120) return null
+        val parts = line.split(" | ", limit = 3)
+        if (parts.size != 3 || parts[1] != "0 ms" || summaryPatterns[parts[0]]?.matches(parts[2]) != true) return null
+        return Triple(parts[0], 0L, parts[2])
+    }
+
     @Synchronized fun readPerformance(data: Bundle) {
         data.getStringArrayList("captionTotals")?.takeLast(summaryPatterns.size).orEmpty().forEach { line ->
-            if (line.length <= 120) {
-                val parts = line.split(" | ", limit = 3)
-                if (parts.size == 3 && parts[1] == "0 ms" && summaryPatterns[parts[0]]?.matches(parts[2]) == true)
-                    CaptionDiagnosticJournal.record(parts[0], 0, parts[2])
-            }
+            summaryLine(line)?.let { (stage, elapsed, detail) -> CaptionDiagnosticJournal.record(stage, elapsed, detail) }
         }
         val lines = data.getStringArrayList("captionPerformance")?.takeLast(8).orEmpty()
             .filter { performanceLine(it) != null }

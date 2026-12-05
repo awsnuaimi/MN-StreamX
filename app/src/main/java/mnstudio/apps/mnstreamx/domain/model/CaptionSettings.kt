@@ -29,7 +29,8 @@ data class CaptionSettings(val mode: CaptionMode = CaptionMode.OFF,
 }
 data class SpeechText(val language: String, val text: String, val startMillis: Long = 0, val endMillis: Long = 0,
     val languageOnly: Boolean = false)
-data class CaptionCue(val text: String, val startUs: Long, val endUs: Long, val producedAtMillis: Long) : java.io.Serializable
+data class CaptionCue(val text: String, val startUs: Long, val endUs: Long, val producedAtMillis: Long,
+    val displayUntilMillis: Long? = null) : java.io.Serializable
 enum class CaptionStatus { OFF, EMBEDDED, PREPARING, DOWNLOADING, LOADING, LISTENING, TRANSLATING,
     SLOW_DEVICE, LOW_MEMORY, LOW_STORAGE, MEMORY_PRESSURE, UNAVAILABLE, UNSUPPORTED_LANGUAGE, FAILED, ADAPTING, CLOUD_SETUP_REQUIRED, CLOUD_ERROR,
     TRANSLATION_DELAYED, WAITING_AUDIO, POLISH_PAUSED, POLISH_STOPPED, WAITING_MEMORY }

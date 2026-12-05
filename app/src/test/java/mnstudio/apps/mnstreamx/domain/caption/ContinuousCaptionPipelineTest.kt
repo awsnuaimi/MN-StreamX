@@ -1,0 +1,63 @@
+package mnstudio.apps.mnstreamx.domain.caption
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import mnstudio.apps.mnstreamx.domain.model.CaptionProgress
+import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
+import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
+import mnstudio.apps.mnstreamx.domain.model.TranslationBackend
+import mnstudio.apps.mnstreamx.domain.repository.CaptionDevice
+import mnstudio.apps.mnstreamx.domain.repository.CaptionModels
+import mnstudio.apps.mnstreamx.domain.repository.CaptionTranslatorFactory
+import mnstudio.apps.mnstreamx.domain.repository.SpeechEngineFactory
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContinuousCaptionPipelineTest {
+    private val input = object : CaptionAudioInput {
+        override val positionUs = 0L
+        override fun open(): CaptionFeed = error("the selected runner owns audio")
+    }
+    @Test fun explicitRouteOwnsInferenceAndReleasesTheStorageSessionAfterFailure() = runTest {
+        val storage = CaptionStorageCoordinator()
+        var ran = false
+        val runner = object : ContinuousCaptionRunner {
+            override fun enabled(settings: CaptionSettings) = true
+            override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) {
+                ran = true
+                throw CaptionMemoryException(CaptionResourceCheck(false))
+            }
+        }
+        val models = object : CaptionModels {
+            override suspend fun prepare(progress: (Int) -> Unit): File = error("no second model loader")
+        }
+        val pipeline = CaptionPipeline(backgroundScope, StandardTestDispatcher(testScheduler), models,
+            SpeechEngineFactory { error("no second voice") }, CaptionTranslatorFactory { error("no second translator") },
+            CaptionDevice { true }, storageCoordinator = storage, continuousRunner = runner)
+        pipeline.start(input, CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
+        runCurrent()
+        assertTrue(ran); assertEquals(CaptionStatus.LOW_MEMORY, pipeline.uiState.value.progress.status)
+        assertTrue(storage.beginMaintenance()); storage.endMaintenance()
+    }
+    @Test fun aDisabledTrialLeavesTheExistingModelPreparationPathInControl() = runTest {
+        var prepared = false
+        val models = object : CaptionModels {
+            override suspend fun prepare(progress: (Int) -> Unit): File {
+                prepared = true; throw CaptionStorageException(0, 100)
+            }
+        }
+        val runner = object : ContinuousCaptionRunner {
+            override fun enabled(settings: CaptionSettings) = false
+            override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) = error("disabled")
+        }
+        val pipeline = CaptionPipeline(backgroundScope, StandardTestDispatcher(testScheduler), models,
+            SpeechEngineFactory { error("unused") }, CaptionTranslatorFactory { error("unused") }, CaptionDevice { true },
+            continuousRunner = runner)
+        pipeline.start(input, CaptionSettings()); runCurrent()
+        assertTrue(prepared); assertEquals(CaptionStatus.LOW_STORAGE, pipeline.uiState.value.progress.status)
+    }
+}

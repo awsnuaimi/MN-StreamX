@@ -6,6 +6,7 @@ import android.os.*
 import dagger.hilt.android.AndroidEntryPoint
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCheckpoint
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLiveTranslator
+import mnstudio.apps.mnstreamx.data.caption.root.ResidentLiveRunner
 import kotlinx.coroutines.*
 import mnstudio.apps.mnstreamx.di.CaptionWorker
 import mnstudio.apps.mnstreamx.domain.caption.*
@@ -27,7 +28,7 @@ class PolishCaptionService : Service() {
     private val pipeline by lazy {
         CaptionPipeline(scope, worker, models, speech,
             CaptionTranslatorFactory { DirectLiveTranslator(this, translators.create()) },
-            device, storageCoordinator = storage)
+            device, storageCoordinator = storage, continuousRunner = ResidentLiveRunner(this))
     }
     private var active: Session? = null
 

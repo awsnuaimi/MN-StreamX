@@ -21,7 +21,8 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
     private val cloudFactory: CloudCaptionSessionFactory? = null,
     private val now: () -> Long = { System.nanoTime() / 1000000 },
     private val storageCoordinator: CaptionStorageCoordinator? = null,
-    private val polishRunner: PolishCaptionRunner? = null) {
+    private val polishRunner: PolishCaptionRunner? = null,
+    private val continuousRunner: ContinuousCaptionRunner? = null) {
     private val state = MutableStateFlow(CaptionPipelineState())
     val uiState = state.asStateFlow()
     @Volatile private var generation = 0L
@@ -90,6 +91,11 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                 }
                 withContext(worker) { inferenceLock.withLock {
                     if (!device.supported()) { status(CaptionStatus.UNAVAILABLE); return@withLock }
+                    val continuous = continuousRunner
+                    if (continuous?.enabled(settings) == true) {
+                        continuous.run(input) { next -> if (generation == token) state.value = next }
+                        return@withLock
+                    }
                     if (backend == TranslationBackend.OFFLINE_POLISH_VOSK &&
                         !ramAllowed(models.memoryStage(source, backend))) return@withLock
                     status(CaptionStatus.DOWNLOADING, 0)

@@ -1,0 +1,47 @@
+package mnstudio.apps.mnstreamx.data.caption.root
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Debug
+import android.os.SystemClock
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridPolicy
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabPolicy
+import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
+import mnstudio.apps.mnstreamx.domain.caption.CaptionMemoryException
+import mnstudio.apps.mnstreamx.domain.caption.CaptionResourceCheck
+import mnstudio.apps.mnstreamx.domain.model.CaptionStage
+import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
+import java.io.File
+
+/** Cooperative native checkpoints, independent RSS/PSS/system limits, no transcript or disk log. */
+internal class ResidentLiveGuard(context: Context) {
+    private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    private val pss = RootPssSampler(SystemClock::elapsedRealtime, Debug::getPss)
+    private var lastProbe = Long.MIN_VALUE
+    private var lastLog = Long.MIN_VALUE
+    @Synchronized fun check(extraMiB: Long = 0, projected: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!projected && extraMiB == 0L && lastProbe != Long.MIN_VALUE && now - lastProbe < 250) return
+        val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        val status = File("/proc/self/status").readText()
+        val rss = DirectLabPolicy.memoryKb(status, "VmRSS") ?: 0
+        val rawHwm = DirectLabPolicy.memoryKb(status, "VmHWM") ?: 0
+        val sample = pss.sample(force = projected)
+        lastProbe = SystemClock.elapsedRealtime()
+        val refusal = RootLabMemoryProfile.refusal(RootLabMemoryProfile.Limits.BUDGETED,
+            DirectHybridPolicy.Memory(rss, if (rawHwm > 0) maxOf(rawHwm, rss) else 0,
+                info.availMem, info.threshold, info.lowMemory), sample.kiB, extraMiB, projected)
+        if (lastLog == Long.MIN_VALUE || now - lastLog >= 4000 || refusal != null) {
+            lastLog = now
+            CaptionDiagnosticJournal.record("RESIDENT_MEMORY", 0,
+                "rss_mb=${rss / 1024},pss_mb=${sample.kiB / 1024},hwm_mb=${rawHwm / 1024},peak_pss_mb=${sample.peakKiB / 1024}")
+        }
+        if (refusal != null) CaptionDiagnosticJournal.record("RESIDENT_GUARD", 0,
+            "reason=${refusal.replace('-', '_')}")
+        if (refusal != null) throw CaptionMemoryException(CaptionResourceCheck(false,
+            if (info.lowMemory) CaptionStatus.MEMORY_PRESSURE else CaptionStatus.LOW_MEMORY,
+            availableMb = info.availMem / DirectLabPolicy.MIB,
+            stage = CaptionStage.TRANSLATION, systemThresholdMb = info.threshold / DirectLabPolicy.MIB,
+            systemLowMemory = info.lowMemory))
+    }
+}
