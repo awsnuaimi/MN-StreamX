@@ -10,6 +10,33 @@ import org.junit.rules.TemporaryFolder
 class ResidentLiveAttemptTest {
     @get:Rule val folder = TemporaryFolder()
     private val file get() = folder.root.resolve(ResidentLiveAttempt.FILE_NAME)
+    @Test fun theBuildAndTypedCancellationAreDurableWithoutPrivateExceptionText() {
+        ResidentLiveAttempt(file, buildCode = 136301).apply {
+            begin(); consumed(); stage(ResidentTrialStage.TEXT_LOAD)
+            end(ResidentTrialPhase.CANCELLED, ResidentTrialReason.CANCELLED, CaptionStopOrigin.MEDIA_MISMATCH)
+        }
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertEquals(136301L, saved.buildCode)
+        assertEquals(CaptionStopOrigin.MEDIA_MISMATCH, saved.stopOrigin)
+        assertFalse(saved.pcm); assertEquals(0L, saved.attempts)
+    }
+    @Test fun schemaOneReceiptsRemainReadableAndCannotInventAnOriginOrBuild() {
+        ResidentLiveAttempt(file, buildCode = 136301).apply { begin(); consumed() }
+        val json = JsonParser.parseString(file.readText()).asJsonObject
+        json.addProperty("schema", 1)
+        json["record"].asJsonObject.apply { remove("buildCode"); remove("stopOrigin") }
+        file.writeText(json.toString())
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertTrue(saved.consumed); assertEquals(0L, saved.buildCode)
+        assertEquals(CaptionStopOrigin.UNKNOWN, saved.stopOrigin)
+    }
+    @Test fun unknownCancellationCategoriesCannotSmuggleArbitraryTextIntoTheReport() {
+        ResidentLiveAttempt(file).begin()
+        val json = JsonParser.parseString(file.readText()).asJsonObject
+        json["record"].asJsonObject.addProperty("stopOrigin", "private provider message")
+        file.writeText(json.toString())
+        assertNull(ResidentLiveAttempt.read(file))
+    }
     @Test fun startupMemoryFailureSurvivesCounterResetAndAFreshReader() {
         var time = 0L
         val attempt = ResidentLiveAttempt(file, { time }, { 1796432400000 })

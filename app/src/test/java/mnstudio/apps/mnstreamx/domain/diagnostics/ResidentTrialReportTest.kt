@@ -7,6 +7,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResidentTrialReportTest {
+    @Test fun theSavedBuildAndCancellationOriginAreExportedAsFixedFields() {
+        val snapshot = ResidentTrialSnapshot(ResidentTrialPhase.CANCELLED, ResidentTrialStage.TEXT_LOAD, 0,
+            buildCode = 136301, stopOrigin = CaptionStopOrigin.LIFECYCLE_STOPPED)
+        val rows = ResidentTrialReport.lines(snapshot, false)
+        assertTrue(rows.contains("RESIDENT_LAST_BUILD | version_code=136301"))
+        assertTrue(rows.contains("RESIDENT_LAST_CANCEL | origin=LIFECYCLE_STOPPED"))
+        val legacy = ResidentTrialReport.lines(snapshot.copy(buildCode = 0, stopOrigin = CaptionStopOrigin.UNKNOWN), false)
+        assertTrue(legacy.contains("RESIDENT_LAST_BUILD | version_code=0"))
+        assertTrue(legacy.contains("RESIDENT_LAST_CANCEL | origin=UNKNOWN"))
+    }
     @Test fun savedAttemptIsExportedEvenAfterSessionMeasurementsAreCleared() {
         CaptionDiagnosticJournal.clear()
         val snapshot = diagnosticSnapshot().copy(residentCaption = ResidentTrialSnapshot(

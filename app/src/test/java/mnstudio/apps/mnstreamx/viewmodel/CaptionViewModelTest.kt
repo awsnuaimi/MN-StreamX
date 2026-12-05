@@ -69,6 +69,23 @@ class CaptionViewModelTest {
             }, CloudCaptionSessionFactory { _, _, _ -> error("unused in offline tests") }, polishRunner = runner)
             .also { store.put("captions", it) }
     }
+    @Test fun playbackStopAndInputReplacementReachTheActualPolishWorkerAsDistinctCauses() = runTest(dispatcher) {
+        val repository = Repository().apply { values.value = CaptionSettings(mode = CaptionMode.GENERATED,
+            translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK) }
+        val causes = mutableListOf<CaptionStopOrigin>()
+        val runner = object : PolishCaptionRunner {
+            override fun arm() = true
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) {
+                try { awaitCancellation() }
+                catch (error: CancellationException) { causes += CaptionStopOrigin.from(error); throw error }
+            }
+        }
+        val vm = model(repository, runner); vm.bind(Input(), "same-media"); runCurrent()
+        vm.bind(Input(), "same-media", CaptionStopOrigin.INPUT_REBOUND); runCurrent()
+        vm.bind(null, null, CaptionStopOrigin.PLAYER_PAUSED); runCurrent()
+        assertEquals(listOf(CaptionStopOrigin.INPUT_REBOUND, CaptionStopOrigin.PLAYER_PAUSED), causes)
+    }
     @Test fun publishingSavedPolishSettingsBeforeSaveReturnsCannotStartAndCancelAOneShotTrial() = runTest(dispatcher) {
         val repository = Repository()
         val saved = CompletableDeferred<Unit>(); val finish = CompletableDeferred<Unit>()

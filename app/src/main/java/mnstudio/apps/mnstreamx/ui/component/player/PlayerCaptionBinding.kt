@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
 import mnstudio.apps.mnstreamx.domain.model.TranslationBackend
+import mnstudio.apps.mnstreamx.domain.caption.CaptionStopOrigin
 import mnstudio.apps.mnstreamx.player.caption.*
 import mnstudio.apps.mnstreamx.viewmodel.CaptionViewModel
 
@@ -26,11 +27,20 @@ internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?,
         settings.translationBackend != TranslationBackend.OFFLINE_POLISH_VOSK) metadataEpoch else 0L
     val sync by rememberUpdatedState(newValue = {
             val media = player?.currentMediaItem?.mediaId
-            val ready = player?.playWhenReady == true &&
-                player.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING) && media != null &&
-                channelId != null && media.startsWith("$channelId:") &&
-                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            model.bind(if (ready) audio else null, if (ready) "$media:$epoch:$languageRevision" else null)
+            val stop = when {
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> CaptionStopOrigin.LIFECYCLE_STOPPED
+                player == null -> CaptionStopOrigin.PLAYER_MISSING
+                audio == null -> CaptionStopOrigin.AUDIO_MISSING
+                !player.playWhenReady -> CaptionStopOrigin.PLAYER_PAUSED
+                player.playbackState == Player.STATE_IDLE -> CaptionStopOrigin.PLAYER_IDLE
+                player.playbackState == Player.STATE_ENDED -> CaptionStopOrigin.PLAYER_ENDED
+                player.playbackState !in listOf(Player.STATE_READY, Player.STATE_BUFFERING) -> CaptionStopOrigin.PLAYER_NOT_READY
+                media == null -> CaptionStopOrigin.MEDIA_MISSING
+                channelId == null || !media.startsWith("$channelId:") -> CaptionStopOrigin.MEDIA_MISMATCH
+                else -> null
+            }
+            model.bind(if (stop == null) audio else null,
+                if (stop == null) "$media:$epoch:$languageRevision" else null, stop ?: CaptionStopOrigin.INPUT_REBOUND)
     })
     // Epoch changes update the key directly. Recreating the listener used to bind null first,
     // cancelling native initialization even when the channel/player had not changed.
@@ -40,7 +50,10 @@ internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?,
         }
         val observer = LifecycleEventObserver { _, _ -> sync() }
         player?.addListener(listener); lifecycle.addObserver(observer); sync()
-        onDispose { player?.removeListener(listener); lifecycle.removeObserver(observer); model.bind(null, null) }
+        onDispose {
+            player?.removeListener(listener); lifecycle.removeObserver(observer)
+            model.bind(null, null, CaptionStopOrigin.BINDING_DISPOSED)
+        }
     }
     LaunchedEffect(player, audio, channelId, epoch, languageRevision, lifecycle, model) { sync() }
     return selection

@@ -36,6 +36,8 @@ object ResidentTrialReport {
         if (record == null) { add("RESIDENT_LAST | state=NOT_RECORDED"); return@buildList }
         fun n(value: Long) = value.coerceIn(0, 999_999_999_999)
         add("RESIDENT_LAST | phase=${record.phase},stage=${record.stage},reason=${record.reason}")
+        add("RESIDENT_LAST_BUILD | version_code=${n(record.buildCode)}")
+        add("RESIDENT_LAST_CANCEL | origin=${record.stopOrigin}")
         add("RESIDENT_LAST_START | at=${Instant.ofEpochMilli(record.startedAtMs.coerceIn(0, 4_102_444_800_000L))}")
         add("RESIDENT_LAST_INPUT | consumed=${record.consumed},pcm=${record.pcm},audio_ms=${n(record.audioMs)}")
         add("RESIDENT_LAST_WORK | elapsed_ms=${n(record.elapsedMs)},attempts=${n(record.attempts)},accepted=${n(record.accepted)},rejected=${n(record.rejected)}")

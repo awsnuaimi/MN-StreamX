@@ -5,6 +5,7 @@ import android.os.Message
 import android.os.Messenger
 import mnstudio.apps.mnstreamx.domain.caption.CaptionPipelineState
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
+import mnstudio.apps.mnstreamx.domain.caption.CaptionStopOrigin
 
 internal object PolishCaptionWire {
     const val START = 1
@@ -16,6 +17,7 @@ internal object PolishCaptionWire {
     const val DONE = 7
     const val LIMIT = 8
     const val MEMORY = 9
+    const val STOP_ACK = 10
     const val MAX_SAMPLES = 80_000
     private val memoryFormat = Regex("stage=(MODEL|RECOGNIZER|RELEASED),heap_mb=[0-9]+,pss_mb=[0-9]+")
     private var lastMemory = emptyList<String>()
@@ -127,6 +129,11 @@ internal object PolishCaptionWire {
         message.data = data
         to.send(message)
     }
+
+    fun stopData(origin: CaptionStopOrigin) = Bundle().apply { putInt("captionStopOrigin", origin.code) }
+    fun stopOrigin(data: Bundle): CaptionStopOrigin =
+        CaptionStopOrigin.fromCode(data.getInt("captionStopOrigin", -1))
+            .takeUnless { it == CaptionStopOrigin.UNKNOWN } ?: CaptionStopOrigin.CLIENT_STOP
 
     fun state(value: CaptionPipelineState) = Bundle().apply {
         putSerializable("state", value)

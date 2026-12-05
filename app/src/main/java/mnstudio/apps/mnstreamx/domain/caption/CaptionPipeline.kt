@@ -32,8 +32,9 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
     @Volatile private var translator: CaptionTranslator? = null
     @Volatile private var cloudSession: CloudCaptionSession? = null
 
-    fun start(input: CaptionAudioInput, settings: CaptionSettings): Job {
-        stop()
+    fun start(input: CaptionAudioInput, settings: CaptionSettings,
+        origin: CaptionStopOrigin = CaptionStopOrigin.NEW_REQUEST): Job {
+        stop(origin)
         val token = generation
         fun status(value: CaptionStatus, percent: Int? = null) {
             if (generation == token) state.value = CaptionPipelineState(CaptionProgress(value, percent))
@@ -377,15 +378,15 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
         return running
     }
     fun waitForAudio() {
-        stop()
+        stop(CaptionStopOrigin.WAITING_AUDIO)
         state.value = CaptionPipelineState(CaptionProgress(CaptionStatus.WAITING_AUDIO))
     }
 
     /** Cancellation never waits for native work on the player thread. */
-    fun stop() {
+    fun stop(origin: CaptionStopOrigin = CaptionStopOrigin.UNKNOWN) {
         generation++
+        job?.cancel(CaptionStopped(origin)); job = null
         engine?.cancel(); translator?.cancel(); cloudSession?.cancel()
-        job?.cancel(); job = null
         state.value = CaptionPipelineState()
     }
 }

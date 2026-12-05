@@ -37,7 +37,7 @@ class PolishCaptionService : Service() {
         val accounting = CaptionAudioAccounting()
         val frames = if (direct) CaptionAudioBuffer.direct(accounting::undelivered)
             else CaptionAudioBuffer.polish(accounting::undelivered)
-        val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession() } }
+        val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession(origin = CaptionStopOrigin.BINDER_DIED) } }
         var observer: Job? = null
         var memoryStop: CaptionProgress? = null
         private var lastPerformanceAt = Long.MIN_VALUE
@@ -71,7 +71,7 @@ class PolishCaptionService : Service() {
         }
         fun reply(what: Int, data: Bundle = Bundle()) {
             try { PolishCaptionWire.send(client, what, id, data = data) }
-            catch (_: RemoteException) { main.post { if (active === this) stopSession() } }
+            catch (_: RemoteException) { main.post { if (active === this) stopSession(origin = CaptionStopOrigin.REPLY_FAILED) } }
         }
     }
 
@@ -87,7 +87,7 @@ class PolishCaptionService : Service() {
         if (message.what == PolishCaptionWire.START) {
             val target = CaptionLanguage.fromTag(message.data.getString("target")) ?: return true
             // Superseded clients must also receive a terminal result.
-            stopSession(CaptionProgress(CaptionStatus.POLISH_STOPPED))
+            stopSession(CaptionProgress(CaptionStatus.POLISH_STOPPED), CaptionStopOrigin.SERVICE_REPLACED)
             val session = Session(message.arg1, sender, target == CaptionLanguage.ARABIC &&
                 noBackupFilesDir.resolve("direct-lab/phase5-model").exists())
             try { sender.binder.linkToDeath(session.death, 0) } catch (_: RemoteException) { return true }
@@ -108,7 +108,7 @@ class PolishCaptionService : Service() {
                     session.frames.cancel()
                     session.flushAudioDrops()
                     session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(result))
-                    stopSession()
+                    stopSession(origin = CaptionStopOrigin.SERVICE_FINISHED)
                 }
             }
             return true
@@ -116,7 +116,11 @@ class PolishCaptionService : Service() {
         val session = active ?: return true
         if (message.arg1 != session.id || sender.binder != session.client.binder) return true
         when (message.what) {
-            PolishCaptionWire.STOP -> stopSession()
+            PolishCaptionWire.STOP -> {
+                stopSession(origin = PolishCaptionWire.stopOrigin(message.data))
+                // Acknowledge only after the pipeline received the typed cancellation.
+                session.reply(PolishCaptionWire.STOP_ACK)
+            }
             PolishCaptionWire.AUDIO -> {
                 val pcm = message.data.getShortArray("pcm")
                 if (session.memoryStop == null && pcm != null && pcm.size <= PolishCaptionWire.MAX_SAMPLES) {
@@ -132,11 +136,13 @@ class PolishCaptionService : Service() {
         return true
     }
 
-    private fun stopSession(reason: CaptionProgress? = null) {
+    private fun stopSession(reason: CaptionProgress? = null, origin: CaptionStopOrigin = CaptionStopOrigin.UNKNOWN) {
         val previous = active ?: return
         active = null
         previous.observer?.cancel()
         previous.accounting.beginClosing()
+        // Mark the structured job first; closing PCM must not win with a generic channel cancellation.
+        pipeline.stop(origin)
         previous.frames.cancel()
         if (reason != null) {
             previous.flushAudioDrops()
@@ -144,7 +150,6 @@ class PolishCaptionService : Service() {
         }
         try { previous.client.binder.unlinkToDeath(previous.death, 0) }
         catch (_: NoSuchElementException) { /* Parent already died. */ }
-        pipeline.stop()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -171,9 +176,9 @@ class PolishCaptionService : Service() {
         session.memoryStop = progress
         session.observer?.cancel()
         session.accounting.beginClosing()
+        pipeline.stop(if (trimLevel == null) CaptionStopOrigin.LOW_MEMORY_CALLBACK else CaptionStopOrigin.TRIM_MEMORY)
         session.frames.cancel()
-        pipeline.stop()
     }
-    override fun onUnbind(intent: Intent): Boolean { stopSession(); return false }
-    override fun onDestroy() { stopSession(); scope.cancel(); super.onDestroy() }
+    override fun onUnbind(intent: Intent): Boolean { stopSession(origin = CaptionStopOrigin.SERVICE_UNBOUND); return false }
+    override fun onDestroy() { stopSession(origin = CaptionStopOrigin.SERVICE_DESTROYED); scope.cancel(); super.onDestroy() }
 }

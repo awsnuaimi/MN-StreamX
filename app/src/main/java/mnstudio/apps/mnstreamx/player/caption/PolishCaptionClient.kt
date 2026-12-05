@@ -9,6 +9,7 @@ import android.content.ServiceConnection
 import android.os.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import mnstudio.apps.mnstreamx.data.caption.CaptionDeviceInfo
@@ -185,14 +186,19 @@ internal class PolishCaptionClient(
     ) : ServiceConnection {
         private val connected = CompletableDeferred<Unit>()
         private val ready = CompletableDeferred<Unit>()
+        private val stopAcknowledged = CompletableDeferred<Unit>()
+        private val serverFinished = AtomicBoolean(false)
         private val done = CompletableDeferred<CaptionPipelineState>()
         private val acks = Channel<Unit>(Channel.CONFLATED)
         private val closed = AtomicBoolean(false)
+        private val stopOrigin = AtomicReference<CaptionStopOrigin?>(null)
         @Volatile private var remote: Messenger? = null
         private val main = Handler(Looper.getMainLooper())
         private val death = IBinder.DeathRecipient { main.post { disconnected(CaptionWorkerFailure.DISCONNECTED) } }
         private val local = Messenger(Handler(Looper.getMainLooper()) { message ->
-            if (!closed.get() && !done.isCompleted && message.arg1 == id) {
+            if (message.what == PolishCaptionWire.STOP_ACK && message.arg1 == id) {
+                stopAcknowledged.complete(Unit)
+            } else if (!closed.get() && !done.isCompleted && message.arg1 == id) {
                 try {
                     when (message.what) {
                         PolishCaptionWire.READY -> ready.complete(Unit)
@@ -209,8 +215,10 @@ internal class PolishCaptionClient(
                             val state = PolishCaptionWire.read(message.data)
                             if (state == null) disconnected(CaptionWorkerFailure.INVALID_RESPONSE) else publish(state)
                         }
-                        PolishCaptionWire.DONE -> done.complete(PolishCaptionWire.read(message.data)
-                            ?: stopped(CaptionWorkerFailure.INVALID_RESPONSE))
+                        PolishCaptionWire.DONE -> {
+                            serverFinished.set(true)
+                            done.complete(PolishCaptionWire.read(message.data) ?: stopped(CaptionWorkerFailure.INVALID_RESPONSE))
+                        }
                     }
                 } catch (_: RuntimeException) { disconnected(CaptionWorkerFailure.INVALID_RESPONSE) }
             }
@@ -234,6 +242,14 @@ internal class PolishCaptionClient(
         override fun onBindingDied(name: ComponentName) = disconnected(CaptionWorkerFailure.BINDING_DIED)
         override fun onNullBinding(name: ComponentName) = disconnected(CaptionWorkerFailure.NULL_BINDING)
         private fun disconnected(reason: CaptionWorkerFailure) {
+            val origin = when (reason) {
+                CaptionWorkerFailure.INVALID_RESPONSE -> CaptionStopOrigin.IPC_INVALID_RESPONSE
+                CaptionWorkerFailure.DISCONNECTED -> CaptionStopOrigin.IPC_DISCONNECTED
+                CaptionWorkerFailure.BINDING_DIED -> CaptionStopOrigin.IPC_BINDING_DIED
+                CaptionWorkerFailure.NULL_BINDING -> CaptionStopOrigin.IPC_NULL_BINDING
+                else -> CaptionStopOrigin.CLIENT_FAILURE
+            }
+            stopOrigin.compareAndSet(null, origin)
             done.complete(stopped(reason))
             connected.complete(Unit)
         }
@@ -267,12 +283,22 @@ internal class PolishCaptionClient(
                     }
                 }
                 try { done.await() } finally { audio.cancelAndJoin() }
+            } catch (error: CancellationException) {
+                val origin = CaptionStopOrigin.from(error).takeUnless { it == CaptionStopOrigin.UNKNOWN }
+                    ?: CaptionStopOrigin.CLIENT_CANCELLED
+                stopOrigin.compareAndSet(null, origin)
+                throw error
             } finally {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
                     closed.set(true)
                     remote?.let { peer ->
-                        try { PolishCaptionWire.send(peer, PolishCaptionWire.STOP, id, local) }
-                        catch (_: RemoteException) { /* Already disconnected. */ }
+                        CaptionStopHandshake.run(stopAcknowledged, serverFinished.get()) {
+                            try {
+                                PolishCaptionWire.send(peer, PolishCaptionWire.STOP, id, local,
+                                    PolishCaptionWire.stopData(stopOrigin.get() ?: CaptionStopOrigin.CLIENT_FINISHED))
+                                true
+                            } catch (_: RemoteException) { false }
+                        }
                         try { peer.binder.unlinkToDeath(death, 0) }
                         catch (_: NoSuchElementException) { /* Binder died before registration. */ }
                     }

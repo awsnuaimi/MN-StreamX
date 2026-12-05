@@ -10,6 +10,7 @@ import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialReason
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialRefusal
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialSnapshot
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialStage
+import mnstudio.apps.mnstreamx.domain.caption.CaptionStopOrigin
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -20,10 +21,11 @@ import java.util.Locale
  * A diagnostic write failure must never change playback or inference outcomes. */
 internal class ResidentLiveAttempt(private val file: File,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
-    wall: () -> Long = System::currentTimeMillis) {
+    wall: () -> Long = System::currentTimeMillis, buildCode: Long = 0) {
     private val started = now()
     private var lastSave: Long? = null
-    private var value = ResidentTrialSnapshot(ResidentTrialPhase.STARTING, ResidentTrialStage.CONTROLS, wall())
+    private var value = ResidentTrialSnapshot(ResidentTrialPhase.STARTING, ResidentTrialStage.CONTROLS, wall(),
+        buildCode = buildCode.coerceIn(0, MAX_NUMBER))
     @Synchronized fun begin() = save(true)
     @Synchronized fun consumed() { value = value.copy(consumed = true); save(true) }
     @Synchronized fun stage(stage: ResidentTrialStage) { value = value.copy(stage = stage); save(true) }
@@ -46,9 +48,10 @@ internal class ResidentLiveAttempt(private val file: File,
             peakPssKiB = maxOf(value.peakPssKiB, pss), refusal = reason)
         save(reason != ResidentTrialRefusal.NONE)
     }
-    @Synchronized fun end(phase: ResidentTrialPhase, reason: ResidentTrialReason) {
+    @Synchronized fun end(phase: ResidentTrialPhase, reason: ResidentTrialReason,
+        origin: CaptionStopOrigin = CaptionStopOrigin.UNKNOWN) {
         require(phase in setOf(ResidentTrialPhase.STOPPED, ResidentTrialPhase.CANCELLED, ResidentTrialPhase.FINISHED))
-        value = value.copy(phase = phase, reason = reason); save(true)
+        value = value.copy(phase = phase, reason = reason, stopOrigin = origin); save(true)
     }
     private fun save(force: Boolean = false) {
         val time = now()
@@ -61,7 +64,7 @@ internal class ResidentLiveAttempt(private val file: File,
             val parent = checkNotNull(file.parentFile)
             check(parent.isDirectory || parent.mkdirs())
             val json = JsonObject().apply {
-                addProperty("schema", 1); addProperty("revision", DirectLabPolicy.REVISION)
+                addProperty("schema", 2); addProperty("revision", DirectLabPolicy.REVISION)
                 add("record", Gson().toJsonTree(value))
             }
             pending.outputStream().use { output ->
@@ -79,11 +82,14 @@ internal class ResidentLiveAttempt(private val file: File,
         fun read(file: File): ResidentTrialSnapshot? = runCatching {
             require(file.length() in 1..8192)
             val root = file.reader().use { JsonParser.parseReader(it).asJsonObject }
-            require(root.keySet() == setOf("schema", "revision", "record") && root["schema"].asInt == 1 &&
+            val schema = root["schema"].asJsonPrimitive
+            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2") &&
                 root["revision"].asString == DirectLabPolicy.REVISION)
             val row = root["record"].asJsonObject
-            require(row.keySet() == numbers + setOf("phase", "stage", "reason", "refusal", "consumed", "pcm", "startedAtMs"))
-            for (name in numbers + "startedAtMs") {
+            val extraNumbers = if (schema.asInt == 2) setOf("buildCode") else emptySet()
+            val extra = if (schema.asInt == 2) setOf("buildCode", "stopOrigin") else emptySet()
+            require(row.keySet() == numbers + setOf("phase", "stage", "reason", "refusal", "consumed", "pcm", "startedAtMs") + extra)
+            for (name in numbers + "startedAtMs" + extraNumbers) {
                 val item = row[name].asJsonPrimitive
                 require(item.isNumber && item.asString.matches(Regex("[0-9]{1,13}")))
                 require(item.asLong in 0..if (name == "startedAtMs") 4_102_444_800_000L else MAX_NUMBER)
@@ -99,7 +105,9 @@ internal class ResidentLiveAttempt(private val file: File,
                 queueDrops = row["queueDrops"].asLong, resets = row["resets"].asLong, missingMs = row["missingMs"].asLong,
                 startAgeMs = row["startAgeMs"].asLong, endAgeMs = row["endAgeMs"].asLong,
                 rssKiB = row["rssKiB"].asLong, hwmKiB = row["hwmKiB"].asLong, peakPssKiB = row["peakPssKiB"].asLong,
-                refusal = ResidentTrialRefusal.valueOf(row["refusal"].asString))
+                refusal = ResidentTrialRefusal.valueOf(row["refusal"].asString),
+                buildCode = if (schema.asInt == 2) row["buildCode"].asLong else 0,
+                stopOrigin = if (schema.asInt == 2) CaptionStopOrigin.valueOf(row["stopOrigin"].asString) else CaptionStopOrigin.UNKNOWN)
         }.getOrNull()
     }
 }

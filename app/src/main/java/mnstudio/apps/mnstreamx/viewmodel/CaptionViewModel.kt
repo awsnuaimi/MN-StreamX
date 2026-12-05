@@ -61,7 +61,7 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
                 credentialsRevision++
                 state.value = state.value.copy(cloudSaving = false, cloudSaveFailed = false,
                     cloudConfigured = true, cloudRegion = credential.region)
-                reconcile()
+                reconcile(origin = CaptionStopOrigin.SETTINGS_CHANGE)
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { state.value = state.value.copy(cloudSaving = false, cloudSaveFailed = true) }
         }
@@ -74,7 +74,7 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
                 vault.clear()
                 credentialsRevision++
                 state.value = state.value.copy(cloudSaving = false, cloudConfigured = false, cloudRegion = "")
-                reconcile()
+                reconcile(origin = CaptionStopOrigin.SETTINGS_CHANGE)
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { state.value = state.value.copy(cloudSaving = false, cloudSaveFailed = true) }
         }
@@ -85,10 +85,10 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
         observe = viewModelScope.launch {
             try { repository.observe().collect { value ->
                 state.value = state.value.copy(settings = value.normalized(), loaded = true, readFailed = false)
-                reconcile()
+                reconcile(origin = CaptionStopOrigin.SETTINGS_CHANGE)
             } } catch (error: CancellationException) { throw error }
             catch (_: Exception) {
-                pipeline.stop(); activeKey = null
+                pipeline.stop(CaptionStopOrigin.READ_FAILURE); activeKey = null
                 state.value = state.value.copy(loaded = false, readFailed = true)
             }
         }
@@ -110,29 +110,29 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
                 pendingExplicitPolish = false
                 if (explicitPolish && state.value.settings == next) {
                     activeKey = null
-                    reconcile(waitForAudio = true)
+                    reconcile(waitForAudio = true, origin = CaptionStopOrigin.EXPLICIT_START)
                 }
             }
             catch (error: CancellationException) { throw error }
             catch (_: Exception) {
                 pendingExplicitPolish = false
                 state.value = state.value.copy(saving = false, saveFailed = true)
-                reconcile()
+                reconcile(origin = CaptionStopOrigin.SETTINGS_CHANGE)
             } finally { pendingExplicitPolish = false }
         }
     }
-    fun bind(source: CaptionAudioInput?, key: String?) {
+    fun bind(source: CaptionAudioInput?, key: String?, origin: CaptionStopOrigin = CaptionStopOrigin.INPUT_REBOUND) {
         if (source === input && key == inputKey) return
         input = source; inputKey = key
-        reconcile()
+        reconcile(origin = origin)
     }
     fun retry() {
         if (state.value.settings.translationBackend == TranslationBackend.OFFLINE_POLISH_VOSK) polishRunner?.arm()
         activeKey = null
-        reconcile(waitForAudio = true)
+        reconcile(waitForAudio = true, origin = CaptionStopOrigin.USER_RETRY)
     }
     fun deviceStats(): CaptionDeviceStats? = device.snapshot()
-    private fun reconcile(waitForAudio: Boolean = false) {
+    private fun reconcile(waitForAudio: Boolean = false, origin: CaptionStopOrigin = CaptionStopOrigin.UNKNOWN) {
         if (pendingExplicitPolish) return
         val settings = state.value.settings
         val current = input
@@ -146,7 +146,7 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
         }
         if (key == activeKey) return
         activeKey = key
-        if (key == null) pipeline.stop() else pipeline.start(current!!, settings)
+        if (key == null) pipeline.stop(origin) else pipeline.start(current!!, settings, origin)
     }
-    override fun onCleared() { pipeline.stop(); super.onCleared() }
+    override fun onCleared() { pipeline.stop(CaptionStopOrigin.VIEWMODEL_CLEARED); super.onCleared() }
 }

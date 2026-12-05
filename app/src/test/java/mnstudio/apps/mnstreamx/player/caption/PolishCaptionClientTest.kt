@@ -51,6 +51,8 @@ class PolishCaptionClientTest {
         var target: String? = null
         var crashToken: String? = null
         var audio = 0
+        var acknowledgeStop = true
+        var stopOrigin: CaptionStopOrigin? = null
         private var id = 0
         private lateinit var client: Messenger
         val service = Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -69,6 +71,10 @@ class PolishCaptionClientTest {
                     audio++
                     PolishCaptionWire.send(client, PolishCaptionWire.ACK, message.arg1)
                 }
+                PolishCaptionWire.STOP -> {
+                    stopOrigin = PolishCaptionWire.stopOrigin(message.data)
+                    if (acknowledgeStop) stopAck()
+                }
             }
             true
         })
@@ -82,6 +88,7 @@ class PolishCaptionClientTest {
         override fun unbindService(conn: ServiceConnection) { unbinds++ }
         fun connect() = connection.onServiceConnected(component, service.binder)
         fun disconnect() = connection.onServiceDisconnected(component)
+        fun stopAck(idOffset: Int = 0) = PolishCaptionWire.send(client, PolishCaptionWire.STOP_ACK, id + idOffset)
         fun failNullBinding() = connection.onNullBinding(component)
         fun memoryEvent(progress: CaptionProgress) =
             PolishCaptionWire.send(client, PolishCaptionWire.MEMORY, id,
@@ -119,6 +126,21 @@ class PolishCaptionClientTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
         runCurrent()
+    }
+
+    @Test fun callerCancellationReachesTheServiceBeforeUnbindAndOnlyItsOwnAckReleasesIt() = runTest(dispatcher) {
+        val context = Binding().apply { acknowledgeStop = false }
+        val client = PolishCaptionClient(context, CaptionDevice { true })
+        client.arm()
+        val job = launch { client.run(Input(), settings) {} }
+        pump(); context.connect(); pump()
+        job.cancel(CaptionStopped(CaptionStopOrigin.PLAYER_PAUSED)); pump()
+        assertEquals(CaptionStopOrigin.PLAYER_PAUSED, context.stopOrigin)
+        assertEquals(0, context.unbinds)
+        context.stopAck(1); pump()
+        assertEquals(0, context.unbinds)
+        context.stopAck(); pump(); job.join()
+        assertEquals(1, context.unbinds)
     }
 
     @Test fun retryCreatesANewBindingAndTransfersAudio() = runTest(dispatcher) {

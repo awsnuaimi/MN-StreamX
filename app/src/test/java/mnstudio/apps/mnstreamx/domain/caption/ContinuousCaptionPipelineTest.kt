@@ -1,6 +1,8 @@
 package mnstudio.apps.mnstreamx.domain.caption
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -21,6 +23,30 @@ class ContinuousCaptionPipelineTest {
     private val input = object : CaptionAudioInput {
         override val positionUs = 0L
         override fun open(): CaptionFeed = error("the selected runner owns audio")
+    }
+    @Test fun callerStopCauseSurvivesWorkerContextAndCleanupReleasesTheStorageOwner() = runTest {
+        var observed = CaptionStopOrigin.UNKNOWN
+        var closed = false
+        val storage = CaptionStorageCoordinator()
+        val runner = object : ContinuousCaptionRunner {
+            override fun enabled(settings: CaptionSettings) = true
+            override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) {
+                try { awaitCancellation() }
+                catch (error: CancellationException) { observed = CaptionStopOrigin.from(error); throw error }
+                finally { closed = true }
+            }
+        }
+        val pipeline = CaptionPipeline(backgroundScope, StandardTestDispatcher(testScheduler),
+            object : CaptionModels {
+                override suspend fun prepare(progress: (Int) -> Unit): File = error("resident runner owns loading")
+            }, SpeechEngineFactory { error("unused") }, CaptionTranslatorFactory { error("unused") },
+            CaptionDevice { true }, storageCoordinator = storage, continuousRunner = runner)
+        val job = pipeline.start(input, CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
+        runCurrent()
+        pipeline.stop(CaptionStopOrigin.PLAYER_PAUSED)
+        job.join()
+        assertEquals(CaptionStopOrigin.PLAYER_PAUSED, observed)
+        assertTrue(closed); assertTrue(storage.beginMaintenance()); storage.endMaintenance()
     }
     @Test fun explicitRouteOwnsInferenceAndReleasesTheStorageSessionAfterFailure() = runTest {
         val storage = CaptionStorageCoordinator()

@@ -2,6 +2,7 @@ package mnstudio.apps.mnstreamx.data.caption.root
 
 import android.content.Context
 import android.os.Process
+import mnstudio.apps.mnstreamx.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +21,7 @@ import mnstudio.apps.mnstreamx.domain.caption.ContinuousCaptionScheduler
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialPhase
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialReason
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialStage
+import mnstudio.apps.mnstreamx.domain.caption.CaptionStopOrigin
 import mnstudio.apps.mnstreamx.domain.model.CaptionProgress
 import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
 import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
@@ -35,7 +37,7 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
 
     override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) {
         val contextJob = currentCoroutineContext()
-        val attempt = ResidentLiveAttempt(root.resolve(ResidentLiveAttempt.FILE_NAME))
+        val attempt = ResidentLiveAttempt(root.resolve(ResidentLiveAttempt.FILE_NAME), buildCode = BuildConfig.VERSION_CODE.toLong())
         attempt.begin()
         val guard = ResidentLiveGuard(context, attempt::memory)
         try {
@@ -102,7 +104,7 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
             }
             attempt.end(ResidentTrialPhase.FINISHED, ResidentTrialReason.NONE)
         } catch (e: CancellationException) {
-            attempt.end(ResidentTrialPhase.CANCELLED, ResidentTrialReason.CANCELLED)
+            attempt.end(ResidentTrialPhase.CANCELLED, ResidentTrialReason.CANCELLED, CaptionStopOrigin.from(e))
             throw e
         }
         catch (e: Throwable) {

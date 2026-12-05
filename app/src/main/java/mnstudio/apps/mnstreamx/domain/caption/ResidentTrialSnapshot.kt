@@ -12,4 +12,5 @@ data class ResidentTrialSnapshot(val phase: ResidentTrialPhase, val stage: Resid
     val queueDrops: Long = 0, val resets: Long = 0, val missingMs: Long = 0,
     val startAgeMs: Long = 0, val endAgeMs: Long = 0,
     val rssKiB: Long = 0, val hwmKiB: Long = 0, val peakPssKiB: Long = 0,
-    val refusal: ResidentTrialRefusal = ResidentTrialRefusal.NONE)
+    val refusal: ResidentTrialRefusal = ResidentTrialRefusal.NONE,
+    val buildCode: Long = 0, val stopOrigin: CaptionStopOrigin = CaptionStopOrigin.UNKNOWN)
