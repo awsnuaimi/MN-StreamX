@@ -8,6 +8,17 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class CaptionAudioTapTest {
+    @Test fun continuousFeedsPreserveQuietSamplesAndBatchFeedsKeepTheirExistingSilenceMarkers() {
+        val tap = CaptionAudioTap(); tap.limitWindow(2000)
+        val continuous = tap.openContinuous()
+        tap.accept(ByteBuffer.allocate(64000), 0, PcmFormat(16000, 1, 2))
+        val quiet = checkNotNull(continuous.windows.tryReceive().getOrNull())
+        assertEquals(2000L, quiet.durationMillis); assertTrue(quiet.samples.all { it == 0f })
+        val batch = tap.openBuffered(); continuous.close()
+        tap.accept(ByteBuffer.allocate(64000), 2_000_000, PcmFormat(16000, 1, 2))
+        assertTrue(checkNotNull(batch.windows.tryReceive().getOrNull()).samples.isEmpty())
+        batch.close()
+    }
     @Test fun discoveringTheTrackLanguageDoesNotReplaceThePcmTimeline() {
         val tap = CaptionAudioTap()
         val epoch = tap.epoch.value

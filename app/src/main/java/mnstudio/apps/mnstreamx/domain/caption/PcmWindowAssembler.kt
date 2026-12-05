@@ -5,7 +5,9 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 /** Renderer-thread only. Bounded mono 16 kHz windows; never writes to the playback buffer. */
-class PcmWindowAssembler(private val format: PcmFormat, private val offer: (AudioWindow) -> Unit) {
+class PcmWindowAssembler(private val format: PcmFormat, private val preserveQuiet: Boolean,
+    private val offer: (AudioWindow) -> Unit) {
+    constructor(format: PcmFormat, offer: (AudioWindow) -> Unit) : this(format, false, offer)
     private val samples = FloatArray(80000)
     private var count = 0
     private var startUs = 0L
@@ -67,8 +69,8 @@ class PcmWindowAssembler(private val format: PcmFormat, private val offer: (Audi
     }
 
     private fun emit() {
-        // An energy gate rejects silence; it is not a speech-versus-music classifier.
-        if (count >= 16000 && energy / count >= 0.00004) offer(AudioWindow(samples.copyOf(count), startUs))
+        // Batch ASR retains its energy gate. Continuous ASR needs real quiet samples for endpointing.
+        if (count >= 16000 && (preserveQuiet || energy / count >= 0.00004)) offer(AudioWindow(samples.copyOf(count), startUs))
         else offer(AudioWindow(FloatArray(0), startUs))
         count = 0; energy = 0.0; quiet = 0
     }

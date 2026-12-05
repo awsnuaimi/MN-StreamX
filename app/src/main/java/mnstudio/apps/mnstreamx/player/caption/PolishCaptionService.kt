@@ -44,8 +44,10 @@ class PolishCaptionService : Service() {
         @Volatile override var positionUs: Long = Long.MIN_VALUE
         override fun limitWindow(millis: Int) = reply(PolishCaptionWire.LIMIT,
             Bundle().apply { putInt("millis", millis) })
-        override fun open(): CaptionFeed {
-            reply(PolishCaptionWire.READY)
+        override fun open(): CaptionFeed = feed(continuous = false)
+        override fun openContinuous(): CaptionFeed = feed(continuous = true)
+        private fun feed(continuous: Boolean): CaptionFeed {
+            reply(PolishCaptionWire.READY, Bundle().apply { putBoolean("continuousPcm", continuous) })
             return CaptionFeed(frames) { frames.close() }
         }
         fun flushAudioDrops() {

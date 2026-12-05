@@ -12,6 +12,7 @@ import mnstudio.apps.mnstreamx.data.caption.PolishVoskModels
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabBundle
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabEngine
 import mnstudio.apps.mnstreamx.domain.caption.CaptionAudioInput
+import mnstudio.apps.mnstreamx.domain.caption.CaptionAudioWaitException
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDeadlineException
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
 import mnstudio.apps.mnstreamx.domain.caption.CaptionMemoryException
@@ -112,11 +113,13 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
             runCatching { gate.disable() }
             val reason = when (e) {
                 is CaptionMemoryException -> "memory"
+                is CaptionAudioWaitException -> "audio_wait"
                 is CaptionDeadlineException -> "lag"
                 else -> "failure"
             }
             val savedReason = when (e) {
                 is CaptionMemoryException -> ResidentTrialReason.MEMORY
+                is CaptionAudioWaitException -> ResidentTrialReason.AUDIO_WAIT
                 is CaptionDeadlineException -> when (e.stage) {
                     CaptionStage.SPEECH -> ResidentTrialReason.SPEECH_DEADLINE
                     CaptionStage.TRANSLATION -> ResidentTrialReason.TEXT_DEADLINE

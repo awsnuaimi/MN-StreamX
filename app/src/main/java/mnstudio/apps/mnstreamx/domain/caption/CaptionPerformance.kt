@@ -6,6 +6,9 @@ import java.util.concurrent.TimeoutException
 class CaptionDeadlineException(val stage: CaptionStage, val elapsedMillis: Long, val budgetMillis: Long) :
     TimeoutException("Caption stage exceeded its processing budget")
 
+/** Input inactivity is separate from ASR/MT compute time; never blame device speed for absent PCM. */
+class CaptionAudioWaitException(val waitMillis: Long) : TimeoutException("Caption audio did not arrive")
+
 /** One warm-up window, then judge sustainable work against actual audio arrival cadence. */
 class CaptionThroughput {
     private var previousStartUs: Long? = null

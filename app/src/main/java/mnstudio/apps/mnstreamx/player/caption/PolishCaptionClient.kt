@@ -185,7 +185,7 @@ internal class PolishCaptionClient(
         private val crashToken: String
     ) : ServiceConnection {
         private val connected = CompletableDeferred<Unit>()
-        private val ready = CompletableDeferred<Unit>()
+        private val ready = CompletableDeferred<Boolean>()
         private val stopAcknowledged = CompletableDeferred<Unit>()
         private val serverFinished = AtomicBoolean(false)
         private val done = CompletableDeferred<CaptionPipelineState>()
@@ -201,7 +201,7 @@ internal class PolishCaptionClient(
             } else if (!closed.get() && !done.isCompleted && message.arg1 == id) {
                 try {
                     when (message.what) {
-                        PolishCaptionWire.READY -> ready.complete(Unit)
+                        PolishCaptionWire.READY -> ready.complete(message.data.getBoolean("continuousPcm", false))
                         PolishCaptionWire.LIMIT -> input.limitWindow(
                             message.data.getInt("millis").coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000))
                         PolishCaptionWire.ACK -> {
@@ -265,9 +265,9 @@ internal class PolishCaptionClient(
                 if (withTimeoutOrNull(30_000) { connected.await() } == null)
                     return@coroutineScope stopped(CaptionWorkerFailure.CONNECT_TIMEOUT)
                 val audio = launch {
-                    ready.await()
+                    val continuous = ready.await()
                     val peer = remote ?: return@launch
-                    input.openBuffered().use { feed ->
+                    (if (continuous) input.openContinuous() else input.openBuffered()).use { feed ->
                         for (window in feed.windows) {
                             if (window.samples.size > PolishCaptionWire.MAX_SAMPLES) continue
                             val data = Bundle().apply {

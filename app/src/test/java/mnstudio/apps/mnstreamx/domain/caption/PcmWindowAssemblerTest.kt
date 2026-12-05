@@ -6,6 +6,17 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class PcmWindowAssemblerTest {
+    @Test fun continuousSpeechKeepsQuietPcmAndItsFullMediaDurationWithoutChangingThePlayerBuffer() {
+        val windows = mutableListOf<AudioWindow>()
+        val assembler = PcmWindowAssembler(PcmFormat(16000, 1, 2), true, windows::add)
+        assembler.limitWindow(2000)
+        val input = ByteBuffer.allocate(16000 * 6 * 2)
+        assembler.accept(input, 3_000_000)
+        assertEquals(0, input.position())
+        assertEquals(listOf(3_000_000L, 5_000_000L, 7_000_000L), windows.map { it.startUs })
+        assertTrue(windows.all { it.durationMillis == 2000L && it.samples.size == 32000 })
+        assertTrue(windows.all { row -> row.samples.all { it == 0f } })
+    }
     @Test fun shorteningAPartialWindowPreservesPcmAndContinuousTimestamps() {
         val windows = mutableListOf<AudioWindow>()
         val assembler = PcmWindowAssembler(PcmFormat(16000, 1, 2), windows::add)

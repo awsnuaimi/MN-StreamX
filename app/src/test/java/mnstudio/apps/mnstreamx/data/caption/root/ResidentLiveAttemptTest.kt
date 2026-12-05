@@ -10,6 +10,17 @@ import org.junit.rules.TemporaryFolder
 class ResidentLiveAttemptTest {
     @get:Rule val folder = TemporaryFolder()
     private val file get() = folder.root.resolve(ResidentLiveAttempt.FILE_NAME)
+    @Test fun aNoAudioStopPersistsWithoutInventingARecognitionOrMemoryFailure() {
+        ResidentLiveAttempt(file, buildCode = 136501).apply {
+            begin(); consumed(); stage(ResidentTrialStage.WAIT_AUDIO)
+            end(ResidentTrialPhase.STOPPED, ResidentTrialReason.AUDIO_WAIT)
+        }
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertEquals(ResidentTrialReason.AUDIO_WAIT, saved.reason)
+        assertEquals(ResidentTrialStage.WAIT_AUDIO, saved.stage)
+        assertFalse(saved.pcm); assertEquals(0L, saved.attempts)
+        assertEquals(ResidentTrialRefusal.NONE, saved.refusal)
+    }
     @Test fun theBuildAndTypedCancellationAreDurableWithoutPrivateExceptionText() {
         ResidentLiveAttempt(file, buildCode = 136301).apply {
             begin(); consumed(); stage(ResidentTrialStage.TEXT_LOAD)

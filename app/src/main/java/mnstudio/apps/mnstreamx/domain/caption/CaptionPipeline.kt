@@ -344,6 +344,11 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                     availableMb = error.availableBytes.coerceAtLeast(0) / CaptionResourcePolicy.MIB,
                     requiredMb = CaptionResourcePolicy.ceilingMb(error.requiredBytes)))
             }
+            catch (error: CaptionAudioWaitException) {
+                CaptionDiagnosticJournal.record("RESIDENT_AUDIO_WAIT", error.waitMillis, "wait_ms=${error.waitMillis}")
+                if (generation == token) state.value = CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_STOPPED,
+                    workerFailure = CaptionWorkerFailure.AUDIO_ENDED))
+            }
             catch (error: CaptionDeadlineException) {
                 CaptionDiagnosticJournal.record("CAPTION_FAILURE", error.elapsedMillis,
                     "stage=${error.stage},type=deadline")

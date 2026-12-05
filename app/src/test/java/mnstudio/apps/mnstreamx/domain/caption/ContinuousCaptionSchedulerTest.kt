@@ -25,7 +25,9 @@ class ContinuousCaptionSchedulerTest {
         val channel = Channel<AudioWindow>(8)
         override var positionUs = Long.MIN_VALUE
         var closed = false
+        var continuous = false
         override fun open() = CaptionFeed(channel) { closed = true; channel.cancel() }
+        override fun openContinuous(): CaptionFeed { continuous = true; return open() }
     }
     private fun window(start: Long = 0) = AudioWindow(FloatArray(32000), start)
     private val voice = object : ContinuousCaptionScheduler.Voice {
@@ -37,6 +39,13 @@ class ContinuousCaptionSchedulerTest {
         override fun finish(deliver: (ContinuousCaptionScheduler.Segment) -> Unit) = Unit
     }
     private fun accepted() = ContinuousCaptionScheduler.Translation.Accepted("مرحبا")
+
+    @Test fun theContinuousSchedulerRequestsQuietPcmInsteadOfBatchSilenceMarkers() = runTest {
+        val input = Input(); input.channel.send(window()); input.channel.close()
+        ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { testScheduler.currentTime })
+            .run(input, voice, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) {}
+        assertTrue(input.continuous); assertTrue(input.closed)
+    }
 
     @Test fun resultPublishesWhileMoreAudioIsStillExpectedWithoutAReadingSlotDelay() = runTest {
         val input = Input(); val seen = mutableListOf<CaptionPipelineState>()
@@ -131,7 +140,32 @@ class ContinuousCaptionSchedulerTest {
             ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { testScheduler.currentTime })
                 .run(input, voice, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) {}
         }.exceptionOrNull()
-        assertEquals(CaptionStage.SPEECH, (failure as CaptionDeadlineException).stage)
+        assertEquals(12000L, (failure as CaptionAudioWaitException).waitMillis)
+        assertTrue(input.closed)
+    }
+    @Test fun aGapAfterRealAudioIsInputInactivityAndDoesNotBecomeAComputeDeadline() = runTest {
+        val input = Input(); var receivedAudio = 0L; var attempts = 0L
+        input.channel.send(window())
+        val failure = runCatching {
+            ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { testScheduler.currentTime },
+                snapshot = { receivedAudio = it.audioMs; attempts = it.attempts })
+                .run(input, voice, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) {}
+        }.exceptionOrNull()
+        assertTrue(failure is CaptionAudioWaitException)
+        assertEquals(2000L, receivedAudio); assertEquals(1L, attempts); assertTrue(input.closed)
+    }
+    @Test fun slowRecognitionStillUsesItsUnchangedComputeBudget() = runTest {
+        val input = Input(); input.channel.send(window()); var time = 0L
+        val slow = object : ContinuousCaptionScheduler.Voice {
+            override fun accept(window: AudioWindow, check: () -> Unit,
+                deliver: (ContinuousCaptionScheduler.Segment) -> Unit) { time = 8001; check() }
+            override fun finish(deliver: (ContinuousCaptionScheduler.Segment) -> Unit) = Unit
+        }
+        val failure = runCatching {
+            ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { time })
+                .run(input, slow, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) {}
+        }.exceptionOrNull() as CaptionDeadlineException
+        assertEquals(CaptionStage.SPEECH, failure.stage); assertEquals(8000L, failure.budgetMillis)
         assertTrue(input.closed)
     }
     @Test fun blockingNativeWorkIsJoinedBeforeTheCallerCanReleaseItsOwners() = runBlocking {

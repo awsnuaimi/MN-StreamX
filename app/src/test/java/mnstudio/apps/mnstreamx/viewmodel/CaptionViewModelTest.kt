@@ -1,6 +1,8 @@
 package mnstudio.apps.mnstreamx.viewmodel
 
 import androidx.lifecycle.ViewModelStore
+import androidx.media3.common.Player
+import mnstudio.apps.mnstreamx.ui.component.player.CaptionPlaybackGate
 import mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap
 import mnstudio.apps.mnstreamx.domain.caption.*
 import mnstudio.apps.mnstreamx.domain.model.*
@@ -68,6 +70,36 @@ class CaptionViewModelTest {
                 override suspend fun clear() = Unit
             }, CloudCaptionSessionFactory { _, _, _ -> error("unused in offline tests") }, polishRunner = runner)
             .also { store.put("captions", it) }
+    }
+    @Test fun fortySecondChannelStartupKeepsTheExplicitActivationUntilReadyThenRebufferingKeepsTheWorker() = runTest(dispatcher) {
+        val repository = Repository().apply { values.value = CaptionSettings(mode = CaptionMode.GENERATED,
+            translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK) }
+        val activation = PolishCaptionActivation(); var starts = 0; var cancellations = 0
+        val runner = object : PolishCaptionRunner {
+            override fun arm() = activation.arm()
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) {
+                if (activation.request() == null) return
+                starts++
+                try { awaitCancellation() } finally { cancellations++ }
+            }
+        }
+        val vm = model(repository, runner); val gate = CaptionPlaybackGate(); val input = Input()
+        fun bind(state: Int) {
+            val stop = gate.stopReason(true, true, true, true, state, "same:attempt", "same")
+            vm.bind(if (stop == null) input else null, if (stop == null) "same:attempt:0:0" else null,
+                stop ?: CaptionStopOrigin.INPUT_REBOUND)
+        }
+        runCurrent(); bind(Player.STATE_BUFFERING)
+        vm.save(repository.values.value); runCurrent()
+        repeat(40) { advanceTimeBy(1000); bind(Player.STATE_BUFFERING); runCurrent() }
+        assertEquals(CaptionStatus.WAITING_AUDIO, vm.generated.value.progress.status)
+        assertEquals(0, starts)
+        bind(Player.STATE_READY); runCurrent(); assertEquals(1, starts)
+        repeat(5) { bind(Player.STATE_BUFFERING); advanceTimeBy(1000); runCurrent() }
+        assertEquals(1, starts); assertEquals(0, cancellations)
+        vm.bind(null, null, CaptionStopOrigin.PLAYER_PAUSED); runCurrent()
+        assertEquals(1, cancellations)
     }
     @Test fun playbackStopAndInputReplacementReachTheActualPolishWorkerAsDistinctCauses() = runTest(dispatcher) {
         val repository = Repository().apply { values.value = CaptionSettings(mode = CaptionMode.GENERATED,

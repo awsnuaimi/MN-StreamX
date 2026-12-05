@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResidentPerformanceWireTest {
+    @Test fun audioInactivityCrossesIpcAsAFixedReasonAndANumericWait() {
+        assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_STOP | 0 ms | reason=audio_wait"))
+        assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_AUDIO_WAIT | 12000 ms | wait_ms=12000"))
+        assertNull(PolishCaptionWire.performanceLine("RESIDENT_AUDIO_WAIT | 12000 ms | wait_ms=private"))
+        assertNull(PolishCaptionWire.performanceLine("RESIDENT_AUDIO_WAIT | 12000 ms | wait_ms=12000,text=private"))
+    }
     @Test fun onlyNumericResidentMeasurementsAndFixedStopReasonsCanCrossTheProcessBoundary() {
         assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_MEMORY | 0 ms | rss_mb=432,pss_mb=319,hwm_mb=433,peak_pss_mb=320"))
         assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_GUARD | 0 ms | reason=projected_rss"))

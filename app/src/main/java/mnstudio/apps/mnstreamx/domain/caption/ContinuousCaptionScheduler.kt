@@ -135,10 +135,10 @@ class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher
         }
         input.limitWindow(2000)
         try {
-            input.openBuffered().use { feed ->
+            input.openContinuous().use { feed ->
                 while (true) {
                     val received = withTimeoutOrNull(AUDIO_WAIT_MS) { feed.windows.receiveCatching() }
-                        ?: throw CaptionDeadlineException(CaptionStage.SPEECH, AUDIO_WAIT_MS, AUDIO_WAIT_MS)
+                        ?: throw CaptionAudioWaitException(AUDIO_WAIT_MS)
                     val window = received.getOrNull()
                     if (window == null) {
                         received.exceptionOrNull()?.let { throw it }

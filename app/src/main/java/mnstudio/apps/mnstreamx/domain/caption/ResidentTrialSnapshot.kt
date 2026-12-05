@@ -3,7 +3,7 @@ package mnstudio.apps.mnstreamx.domain.caption
 /** Fixed categories and numeric data only. This describes the last saved attempt, not a live process. */
 enum class ResidentTrialPhase { STARTING, AUDIO, STOPPED, CANCELLED, FINISHED }
 enum class ResidentTrialStage { CONTROLS, ADMISSION, VERIFY, TEXT_LOAD, VOICE_LOAD, WAIT_AUDIO, INFERENCE }
-enum class ResidentTrialReason { NONE, MEMORY, LAG, QUEUE, SPEECH_DEADLINE, TEXT_DEADLINE, FAILURE, CANCELLED }
+enum class ResidentTrialReason { NONE, MEMORY, LAG, QUEUE, SPEECH_DEADLINE, TEXT_DEADLINE, FAILURE, CANCELLED, AUDIO_WAIT }
 enum class ResidentTrialRefusal { NONE, RSS_LIMIT, PSS_LIMIT, SYSTEM_MEMORY, INVALID_MEMORY, PROJECTED_RSS, PROJECTED_PSS }
 data class ResidentTrialSnapshot(val phase: ResidentTrialPhase, val stage: ResidentTrialStage,
     val startedAtMs: Long, val elapsedMs: Long = 0, val reason: ResidentTrialReason = ResidentTrialReason.NONE,

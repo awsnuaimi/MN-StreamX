@@ -7,7 +7,7 @@ import java.nio.ByteBuffer
 
 /** Only decoded audio from this player is copied. No microphone or system-wide capture. */
 class CaptionAudioTap : CaptionAudioInput {
-    private class Receiver(buffered: Boolean) {
+    private class Receiver(buffered: Boolean, val continuous: Boolean) {
         val queue = if (buffered) CaptionAudioBuffer.polish() else CaptionAudioBuffer.latest()
         var format: PcmFormat? = null
         var assembler: PcmWindowAssembler? = null
@@ -36,9 +36,10 @@ class CaptionAudioTap : CaptionAudioInput {
     override fun open(): CaptionFeed = open(false)
 
     override fun openBuffered(): CaptionFeed = open(true)
+    override fun openContinuous(): CaptionFeed = open(true, continuous = true)
 
-    @Synchronized private fun open(buffered: Boolean): CaptionFeed {
-        val receiver = Receiver(buffered)
+    @Synchronized private fun open(buffered: Boolean, continuous: Boolean = false): CaptionFeed {
+        val receiver = Receiver(buffered, continuous)
         active?.queue?.cancel()
         active = receiver
         return CaptionFeed(receiver.queue) {
@@ -64,7 +65,7 @@ class CaptionAudioTap : CaptionAudioInput {
         if (format == null || !format.supported) return
         if (receiver.format != format) {
             receiver.format = format
-            receiver.assembler = PcmWindowAssembler(format) { window ->
+            receiver.assembler = PcmWindowAssembler(format, receiver.continuous) { window ->
                 if (receiver.queue.trySend(window).isSuccess) receiver.delivered = true
             }
         }

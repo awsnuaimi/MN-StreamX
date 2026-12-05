@@ -18,6 +18,7 @@ import mnstudio.apps.mnstreamx.viewmodel.CaptionViewModel
 internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?, channelId: String?,
     settings: CaptionSettings, model: CaptionViewModel): EmbeddedCaptions? {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val gate = remember(player, audio, channelId, lifecycle) { CaptionPlaybackGate() }
     val selection = remember(player) { player?.let(::EmbeddedCaptions) }
     DisposableEffect(selection) { onDispose { selection?.close() } }
     LaunchedEffect(selection, settings.mode, settings.target) { selection?.apply(settings) }
@@ -27,18 +28,9 @@ internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?,
         settings.translationBackend != TranslationBackend.OFFLINE_POLISH_VOSK) metadataEpoch else 0L
     val sync by rememberUpdatedState(newValue = {
             val media = player?.currentMediaItem?.mediaId
-            val stop = when {
-                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> CaptionStopOrigin.LIFECYCLE_STOPPED
-                player == null -> CaptionStopOrigin.PLAYER_MISSING
-                audio == null -> CaptionStopOrigin.AUDIO_MISSING
-                !player.playWhenReady -> CaptionStopOrigin.PLAYER_PAUSED
-                player.playbackState == Player.STATE_IDLE -> CaptionStopOrigin.PLAYER_IDLE
-                player.playbackState == Player.STATE_ENDED -> CaptionStopOrigin.PLAYER_ENDED
-                player.playbackState !in listOf(Player.STATE_READY, Player.STATE_BUFFERING) -> CaptionStopOrigin.PLAYER_NOT_READY
-                media == null -> CaptionStopOrigin.MEDIA_MISSING
-                channelId == null || !media.startsWith("$channelId:") -> CaptionStopOrigin.MEDIA_MISMATCH
-                else -> null
-            }
+            val stop = gate.stopReason(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                player != null, audio != null, player?.playWhenReady == true,
+                player?.playbackState ?: Player.STATE_IDLE, media, channelId)
             model.bind(if (stop == null) audio else null,
                 if (stop == null) "$media:$epoch:$languageRevision" else null, stop ?: CaptionStopOrigin.INPUT_REBOUND)
     })
