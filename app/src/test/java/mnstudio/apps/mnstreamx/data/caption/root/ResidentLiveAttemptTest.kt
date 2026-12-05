@@ -1,0 +1,85 @@
+package mnstudio.apps.mnstreamx.data.caption.root
+
+import com.google.gson.JsonParser
+import mnstudio.apps.mnstreamx.domain.caption.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class ResidentLiveAttemptTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val file get() = folder.root.resolve(ResidentLiveAttempt.FILE_NAME)
+    @Test fun startupMemoryFailureSurvivesCounterResetAndAFreshReader() {
+        var time = 0L
+        val attempt = ResidentLiveAttempt(file, { time }, { 1796432400000 })
+        attempt.begin(); attempt.consumed(); attempt.stage(ResidentTrialStage.VOICE_LOAD)
+        attempt.memory(375736, 378760, 261797, "projected-rss")
+        time = 3000
+        attempt.end(ResidentTrialPhase.STOPPED, ResidentTrialReason.MEMORY)
+        CaptionDiagnosticJournal.clear()
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertEquals(ResidentTrialPhase.STOPPED, saved.phase)
+        assertEquals(ResidentTrialStage.VOICE_LOAD, saved.stage)
+        assertEquals(ResidentTrialRefusal.PROJECTED_RSS, saved.refusal)
+        assertTrue(saved.consumed); assertFalse(saved.pcm); assertEquals(0L, saved.audioMs)
+        assertEquals(3000L, saved.elapsedMs)
+    }
+    @Test fun cancellationBeforeAudioAndCancellationDuringAudioRemainDistinguishable() {
+        val first = ResidentLiveAttempt(file)
+        first.begin(); first.consumed(); first.end(ResidentTrialPhase.CANCELLED, ResidentTrialReason.CANCELLED)
+        assertFalse(checkNotNull(ResidentLiveAttempt.read(file)).pcm)
+        val second = ResidentLiveAttempt(file)
+        second.begin(); second.consumed(); second.audioStarted()
+        second.metrics(ContinuousCaptionScheduler.Metrics(8000, 3, 2, 1, 0, 0, 0, 3500, 1000))
+        second.end(ResidentTrialPhase.CANCELLED, ResidentTrialReason.CANCELLED)
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertTrue(saved.pcm); assertEquals(8000L, saved.audioMs); assertEquals(2L, saved.accepted)
+    }
+    @Test fun interruptedProcessRetainsItsLastKnownPhaseWithoutClaimingACrashCause() {
+        ResidentLiveAttempt(file).apply { begin(); consumed(); stage(ResidentTrialStage.TEXT_LOAD) }
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertEquals(ResidentTrialPhase.STARTING, saved.phase)
+        assertEquals(ResidentTrialReason.NONE, saved.reason)
+        assertEquals(ResidentTrialStage.TEXT_LOAD, saved.stage)
+    }
+    @Test fun ordinaryMetricUpdatesAreThrottledButTerminalStateIsAlwaysFlushed() {
+        var time = 0L
+        val attempt = ResidentLiveAttempt(file, { time }, { 0 })
+        attempt.begin(); attempt.audioStarted()
+        val original = file.readText()
+        repeat(30) {
+            time += 100
+            attempt.metrics(ContinuousCaptionScheduler.Metrics(it * 100L, 2, 1, 0, 0, 0, 0, 0, 0))
+        }
+        assertEquals(original, file.readText())
+        attempt.end(ResidentTrialPhase.FINISHED, ResidentTrialReason.NONE)
+        assertEquals(2900L, checkNotNull(ResidentLiveAttempt.read(file)).audioMs)
+    }
+    @Test fun malformedPrivateOrOversizedContentIsNeverImported() {
+        ResidentLiveAttempt(file).begin()
+        val original = file.readText()
+        val json = JsonParser.parseString(original).asJsonObject
+        json["record"].asJsonObject.addProperty("dialogue", "private dialogue")
+        file.writeText(json.toString()); assertNull(ResidentLiveAttempt.read(file))
+        file.writeText(original.replace("STARTING", "PRIVATE")); assertNull(ResidentLiveAttempt.read(file))
+        file.writeText("x".repeat(9000)); assertNull(ResidentLiveAttempt.read(file))
+    }
+    @Test fun badNumbersAndBooleansAreRejectedInsteadOfCoerced() {
+        ResidentLiveAttempt(file).begin()
+        val original = file.readText()
+        for (replacement in listOf("-1", "1.5", "\"private\"")) {
+            file.writeText(original.replace("\"audioMs\":0", "\"audioMs\":$replacement"))
+            assertNull(ResidentLiveAttempt.read(file))
+        }
+        file.writeText(original.replace("\"pcm\":false", "\"pcm\":\"true\""))
+        assertNull(ResidentLiveAttempt.read(file))
+    }
+    @Test fun failureToWriteDiagnosticsDoesNotStopInference() {
+        val blocked = folder.newFile("blocked")
+        ResidentLiveAttempt(blocked.resolve("receipt.json")).apply {
+            begin(); consumed(); audioStarted(); end(ResidentTrialPhase.STOPPED, ResidentTrialReason.LAG)
+        }
+        assertFalse(blocked.resolve("receipt.json").exists())
+    }
+}

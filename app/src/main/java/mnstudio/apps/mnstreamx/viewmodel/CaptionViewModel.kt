@@ -33,6 +33,9 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
         val target: String, val backend: TranslationBackend, val credentialsRevision: Int)
     private var activeKey: ActiveKey? = null
     private var credentialsRevision = 0
+    // DataStore may publish a saved value before save() resumes. Keep the explicit
+    // restart as one transaction so that publication cannot consume a one-shot trial twice.
+    private var pendingExplicitPolish = false
 
     init {
         reload()
@@ -98,18 +101,24 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
             next.translationBackend == TranslationBackend.OFFLINE_POLISH_VOSK &&
             (previous == next || previous.mode != next.mode || previous.translationBackend != next.translationBackend)
         state.value = state.value.copy(saving = true, saveFailed = false)
+        pendingExplicitPolish = explicitPolish
         write = viewModelScope.launch {
             try {
                 repository.save(next)
                 state.value = state.value.copy(saving = false)
                 if (explicitPolish) polishRunner?.arm()
+                pendingExplicitPolish = false
                 if (explicitPolish && state.value.settings == next) {
                     activeKey = null
                     reconcile(waitForAudio = true)
                 }
             }
             catch (error: CancellationException) { throw error }
-            catch (_: Exception) { state.value = state.value.copy(saving = false, saveFailed = true) }
+            catch (_: Exception) {
+                pendingExplicitPolish = false
+                state.value = state.value.copy(saving = false, saveFailed = true)
+                reconcile()
+            } finally { pendingExplicitPolish = false }
         }
     }
     fun bind(source: CaptionAudioInput?, key: String?) {
@@ -124,6 +133,7 @@ class CaptionViewModel @Inject constructor(private val repository: CaptionReposi
     }
     fun deviceStats(): CaptionDeviceStats? = device.snapshot()
     private fun reconcile(waitForAudio: Boolean = false) {
+        if (pendingExplicitPolish) return
         val settings = state.value.settings
         val current = input
         val key = if (state.value.loaded && settings.mode == CaptionMode.GENERATED && current != null && inputKey != null)

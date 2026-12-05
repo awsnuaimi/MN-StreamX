@@ -24,13 +24,18 @@ class CaptionViewModelTest {
     private class Repository : CaptionRepository {
         val values = MutableStateFlow(CaptionSettings())
         var failRead = false; var failSave = false; var reads = 0
+        var beforeReturn: (suspend () -> Unit)? = null
+        var publishLater = false
+        var saved: CaptionSettings? = null
         override fun observe() = flow {
             reads++; if (failRead) throw IOException("read")
             emitAll(values)
         }
         override suspend fun save(value: CaptionSettings) {
             if (failSave) throw IOException("save")
-            values.value = value
+            saved = value
+            if (!publishLater) values.value = value
+            beforeReturn?.invoke()
         }
     }
     private class Input : CaptionAudioInput {
@@ -62,6 +67,37 @@ class CaptionViewModelTest {
                 override suspend fun clear() = Unit
             }, CloudCaptionSessionFactory { _, _, _ -> error("unused in offline tests") }, polishRunner = runner)
             .also { store.put("captions", it) }
+    }
+    @Test fun publishingSavedPolishSettingsBeforeSaveReturnsCannotStartAndCancelAOneShotTrial() = runTest(dispatcher) {
+        val repository = Repository()
+        val saved = CompletableDeferred<Unit>(); val finish = CompletableDeferred<Unit>()
+        repository.beforeReturn = { saved.complete(Unit); finish.await() }
+        var starts = 0
+        val runner = object : PolishCaptionRunner {
+            override fun arm() = true
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) { starts++; awaitCancellation() }
+        }
+        val vm = model(repository, runner); vm.bind(Input(), "same-channel"); runCurrent()
+        vm.save(CaptionSettings(mode = CaptionMode.GENERATED, translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
+        saved.await(); runCurrent()
+        assertEquals("no worker may consume activation before the explicit restart commits", 0, starts)
+        // Renderer rebinding must respect the same transaction barrier.
+        vm.bind(Input(), "same-channel"); runCurrent(); assertEquals(0, starts)
+        finish.complete(Unit); runCurrent(); assertEquals(1, starts)
+    }
+    @Test fun publicationAfterSaveReturnsStillStartsExactlyOneRequestedPolishSession() = runTest(dispatcher) {
+        val repository = Repository().apply { publishLater = true }
+        var starts = 0; var arms = 0
+        val runner = object : PolishCaptionRunner {
+            override fun arm(): Boolean { arms++; return true }
+            override suspend fun run(input: CaptionAudioInput, settings: CaptionSettings,
+                publish: (CaptionPipelineState) -> Unit) { starts++; awaitCancellation() }
+        }
+        val vm = model(repository, runner); vm.bind(Input(), "same-channel"); runCurrent()
+        vm.save(CaptionSettings(mode = CaptionMode.GENERATED, translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
+        runCurrent(); assertEquals(0, starts); assertEquals(1, arms)
+        repository.values.value = checkNotNull(repository.saved); runCurrent(); assertEquals(1, starts)
     }
     @Test fun restoringPolishSettingsWaitsForAnExplicitUserAction() = runTest(dispatcher) {
         val repository = Repository().apply {

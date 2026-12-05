@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import mnstudio.apps.mnstreamx.domain.performance.PerformanceJournal
 import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthJournal
 import mnstudio.apps.mnstreamx.data.image.ImageDiagnostics
+import mnstudio.apps.mnstreamx.data.caption.root.ResidentLiveAttempt
+import mnstudio.apps.mnstreamx.data.caption.root.ResidentLiveGate
 
 internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepository {
     private val app = context.applicationContext
@@ -27,13 +29,17 @@ internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepos
     override suspend fun probe(source: AppSettings,onCheck: (DiagnosticCheck) -> Unit) = probe.run(source,onCheck)
     override suspend fun export(snapshot: DiagnosticSnapshot, source: DiagnosticSource, sourceKey: String?,
         checks: List<DiagnosticCheck>, events: List<DiagnosticEvent>, language: HomeLanguage) = withContext(Dispatchers.IO) {
-        reports.write(DiagnosticReport.build(withMeasurements(snapshot), source,sourceKey,checks,events,language))
+        reports.write(ResidentTrialReport.build(withMeasurements(snapshot), source,sourceKey,checks,events,language))
     }
 
     private suspend fun withMeasurements(snapshot: DiagnosticSnapshot) = snapshot.copy(
         performance = PerformanceJournal.snapshot(),
         images = ImageDiagnostics.read(app),
         liveHealth = LivePlaybackHealthJournal.snapshot(),
-        savedLiveInterruptions = liveHistory.snapshot()
+        savedLiveInterruptions = liveHistory.snapshot(),
+        residentCaption = ResidentLiveAttempt.read(app.noBackupFilesDir.resolve("root-caption-lab")
+            .resolve(ResidentLiveAttempt.FILE_NAME)),
+        residentTrialArmed = ResidentLiveGate(app.noBackupFilesDir.resolve("root-caption-lab"))
+            .enabled(CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
     )
 }

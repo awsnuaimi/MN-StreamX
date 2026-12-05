@@ -17,9 +17,13 @@ import mnstudio.apps.mnstreamx.domain.caption.CaptionMemoryException
 import mnstudio.apps.mnstreamx.domain.caption.CaptionPipelineState
 import mnstudio.apps.mnstreamx.domain.caption.ContinuousCaptionRunner
 import mnstudio.apps.mnstreamx.domain.caption.ContinuousCaptionScheduler
+import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialPhase
+import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialReason
+import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialStage
 import mnstudio.apps.mnstreamx.domain.model.CaptionProgress
 import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
 import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
+import mnstudio.apps.mnstreamx.domain.model.CaptionStage
 import java.util.concurrent.Executors
 
 /** Opt-in Polish → Arabic route in :polish_captions. Resources outlive both structured workers.
@@ -31,30 +35,45 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
 
     override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) {
         val contextJob = currentCoroutineContext()
-        val guard = ResidentLiveGuard(context)
+        val attempt = ResidentLiveAttempt(root.resolve(ResidentLiveAttempt.FILE_NAME))
+        attempt.begin()
+        val guard = ResidentLiveGuard(context, attempt::memory)
         try {
             check(gate.ready()) { "live-trial-controls-required" }
             gate.consume()
+            attempt.consumed(); attempt.stage(ResidentTrialStage.ADMISSION)
             guard.check(32)
             publish(CaptionPipelineState(CaptionProgress(CaptionStatus.LOADING)))
             val source = context.noBackupFilesDir.resolve("direct-lab/phase5-model")
+            attempt.stage(ResidentTrialStage.VERIFY)
             DirectLabBundle.verify(source)
             contextJob.ensureActive()
             var beforeStep: () -> Unit = { contextJob.ensureActive(); guard.check() }
+            attempt.stage(ResidentTrialStage.TEXT_LOAD)
             RootResidentRuntime(root.resolve("shared-v1"), { beforeStep() }).use { resident ->
                 CompactCaptionVocabulary(root.resolve("shared-v1/vocab.bin"), 65001).use { vocabulary ->
                     DirectLabEngine(source, resident, vocabulary) { _, _ -> beforeStep() }.use { engine ->
-                        resident.park(); guard.check(160, projected = true)
+                        resident.park(); attempt.stage(ResidentTrialStage.VOICE_LOAD)
+                        guard.check(160, projected = true)
                         val folder = context.noBackupFilesDir.resolve("caption-models")
                             .resolve(PolishVoskModels.bundle.id).resolve(PolishVoskModels.FOLDER)
                         RootVoskVoice(folder).use { voice ->
                             guard.check()
-                            val speech = ResidentSpeechVoice(voice) { guard.check() }
+                            val sourceVoice = ResidentSpeechVoice(voice) { guard.check() }
+                            val speech = object : ContinuousCaptionScheduler.Voice {
+                                override fun accept(window: mnstudio.apps.mnstreamx.domain.caption.AudioWindow,
+                                    check: () -> Unit, deliver: (ContinuousCaptionScheduler.Segment) -> Unit) {
+                                    attempt.audioStarted(); sourceVoice.accept(window, check, deliver)
+                                }
+                                override fun finish(deliver: (ContinuousCaptionScheduler.Segment) -> Unit) = sourceVoice.finish(deliver)
+                            }
                             Executors.newSingleThreadExecutor { action -> Thread({
                                 Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 5); action.run()
                             }, "caption-resident-text") }.asCoroutineDispatcher().use { dispatcher ->
                                 // Overlay and all existing cue producers use nanoTime's clock domain.
-                                ContinuousCaptionScheduler(dispatcher, { System.nanoTime() / 1_000_000 }).run(input, speech,
+                                attempt.stage(ResidentTrialStage.WAIT_AUDIO)
+                                ContinuousCaptionScheduler(dispatcher, { System.nanoTime() / 1_000_000 },
+                                    snapshot = attempt::metrics).run(input, speech,
                                     ContinuousCaptionScheduler.Text { text, check ->
                                         beforeStep = { check(); guard.check() }
                                         try {
@@ -81,7 +100,11 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                     }
                 }
             }
-        } catch (e: CancellationException) { throw e }
+            attempt.end(ResidentTrialPhase.FINISHED, ResidentTrialReason.NONE)
+        } catch (e: CancellationException) {
+            attempt.end(ResidentTrialPhase.CANCELLED, ResidentTrialReason.CANCELLED)
+            throw e
+        }
         catch (e: Throwable) {
             // After a controlled failure the next caption start uses the established serial route.
             runCatching { gate.disable() }
@@ -90,6 +113,17 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                 is CaptionDeadlineException -> "lag"
                 else -> "failure"
             }
+            val savedReason = when (e) {
+                is CaptionMemoryException -> ResidentTrialReason.MEMORY
+                is CaptionDeadlineException -> when (e.stage) {
+                    CaptionStage.SPEECH -> ResidentTrialReason.SPEECH_DEADLINE
+                    CaptionStage.TRANSLATION -> ResidentTrialReason.TEXT_DEADLINE
+                    CaptionStage.THROUGHPUT -> ResidentTrialReason.QUEUE
+                    CaptionStage.LAG -> ResidentTrialReason.LAG
+                }
+                else -> ResidentTrialReason.FAILURE
+            }
+            attempt.end(ResidentTrialPhase.STOPPED, savedReason)
             CaptionDiagnosticJournal.record("RESIDENT_STOP", 0, "reason=$reason")
             throw e
         } finally { runCatching { NativeWhisper().trimMemory() } }

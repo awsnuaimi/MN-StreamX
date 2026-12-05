@@ -18,7 +18,10 @@ import kotlin.math.abs
  * Overload stops the experiment instead of discarding dialogue to report a better speed. */
 class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher,
     private val now: () -> Long,
-    private val measure: (String, Long, String) -> Unit = CaptionDiagnosticJournal::record) {
+    private val measure: (String, Long, String) -> Unit = CaptionDiagnosticJournal::record,
+    private val snapshot: (Metrics) -> Unit = {}) {
+    data class Metrics(val audioMs: Long, val attempts: Long, val accepted: Long, val rejected: Long,
+        val queueDrops: Long, val resets: Long, val missingMs: Long, val startAgeMs: Long, val endAgeMs: Long)
     data class Segment(val text: String, val startUs: Long, val endUs: Long)
     interface Voice {
         fun accept(window: AudioWindow, check: () -> Unit, deliver: (Segment) -> Unit)
@@ -50,6 +53,7 @@ class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher
             measure("RESIDENT_CUES_TOTAL", 0, "attempts=$attempts,accepted=$accepted,rejected=$rejected,queue_drop=$overflow")
             measure("RESIDENT_FLOW_TOTAL", 0, "reset=$resets,missing_ms=$missingMs,epoch_drop=$epochDrops")
             measure("RESIDENT_AGE_TOTAL", 0, "n=$accepted,start_max_ms=$maxStartAge,end_max_ms=$maxEndAge")
+            snapshot(Metrics(audioMs, attempts, accepted, rejected, overflow, resets, missingMs, maxStartAge, maxEndAge))
         }
         fun deadline(stage: CaptionStage, elapsed: Long, limit: Long) {
             if (elapsed > limit) throw CaptionDeadlineException(stage, elapsed, limit)

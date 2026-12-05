@@ -14,7 +14,8 @@ import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
 import java.io.File
 
 /** Cooperative native checkpoints, independent RSS/PSS/system limits, no transcript or disk log. */
-internal class ResidentLiveGuard(context: Context) {
+internal class ResidentLiveGuard(context: Context,
+    private val observe: (Long, Long, Long, String?) -> Unit = { _, _, _, _ -> }) {
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     private val pss = RootPssSampler(SystemClock::elapsedRealtime, Debug::getPss)
     private var lastProbe = Long.MIN_VALUE
@@ -31,6 +32,7 @@ internal class ResidentLiveGuard(context: Context) {
         val refusal = RootLabMemoryProfile.refusal(RootLabMemoryProfile.Limits.BUDGETED,
             DirectHybridPolicy.Memory(rss, if (rawHwm > 0) maxOf(rawHwm, rss) else 0,
                 info.availMem, info.threshold, info.lowMemory), sample.kiB, extraMiB, projected)
+        observe(rss, rawHwm, sample.peakKiB, refusal)
         if (lastLog == Long.MIN_VALUE || now - lastLog >= 4000 || refusal != null) {
             lastLog = now
             CaptionDiagnosticJournal.record("RESIDENT_MEMORY", 0,
