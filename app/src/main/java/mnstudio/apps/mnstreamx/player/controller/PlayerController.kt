@@ -25,8 +25,9 @@ class PlayerController(context: Context) {
         title: String?,
         playWhenReady: Boolean,
         bufferAttempt: LiveBufferAttempt,
+        transferMeter: mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter? = null,
         onHttpOpen: () -> Unit
-    ) = manager.play(url, mediaId, title, playWhenReady, bufferAttempt, onHttpOpen)
+    ) = manager.play(url, mediaId, title, playWhenReady, bufferAttempt, onHttpOpen, transferMeter)
 
     fun pause() = manager.pause()
     fun resume() = manager.resume()

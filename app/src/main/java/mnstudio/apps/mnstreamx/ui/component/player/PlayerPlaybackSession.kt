@@ -192,14 +192,20 @@ internal class PlayerPlaybackSession(
                 if (!ownsAttempt()) break
                 val position = created.currentPosition
                 val playbackAllowed = created.canPlayLive()
-                if (!playbackAllowed || created.currentMediaItem?.mediaId != mediaId || !created.isPlaying) {
+                val currentItem = created.currentMediaItem?.mediaId == mediaId
+                if (playbackAllowed && currentItem && firstProgressReported) {
+                    measurement.sampleBuffer(created.totalBufferedDuration, selectedBitrateKbps(created.currentTracks))
+                }
+                if (!playbackAllowed || !currentItem || !created.isPlaying) {
                     previousPosition = position
                     previousVideoCounters = null
                     previousRenderedFrames = 0
-                    if (playbackAllowed) {
-                        measurement.playbackStalled()
-                        recovery.awaitingPlayback()
+                    if (playbackAllowed && currentItem && created.playbackState != Player.STATE_BUFFERING) {
+                        measurement.observeOutput(false)
+                    } else {
+                        measurement.resetOutputProbe()
                     }
+                    if (playbackAllowed) recovery.awaitingPlayback()
                     continue
                 }
 
@@ -212,14 +218,14 @@ internal class PlayerPlaybackSession(
                 val videoAdvanced = firstFrameRecorded && renderedFrames > previousFrames
                 val outputAdvanced = if (videoSelected) videoAdvanced else tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
                 if (position > previousPosition && outputAdvanced) {
-                    measurement.playbackAdvanced()
+                    measurement.observeOutput(true)
                     recovery.playbackAdvanced()
                     if (!firstProgressReported) {
                         firstProgressReported = true
                         onError(selected, null)
                     }
                 } else {
-                    measurement.playbackStalled()
+                    measurement.observeOutput(false)
                     recovery.awaitingPlayback()
                 }
                 previousPosition = position
@@ -272,7 +278,8 @@ internal class PlayerPlaybackSession(
         if (showBuffering) health?.buffering()
         try {
             val bufferAttempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished)
-            controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, bufferAttempt) {
+            controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, bufferAttempt,
+                measurement.newTransferAttempt()) {
                 if (automatic) scope.launch {
                     if (isCurrent()) measurement.httpOpened()
                 }
@@ -358,6 +365,27 @@ internal class PlayerPlaybackSession(
         permissionListener = null
         listener = null; player = null
         controller.release()
+    }
+
+    // Formats can omit bitrate (especially TS). Never invent one from network throughput.
+    private fun selectedBitrateKbps(tracks: androidx.media3.common.Tracks): Long? {
+        var total = 0L
+        var selected = false
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO && group.type != C.TRACK_TYPE_AUDIO) continue
+            // Adaptive groups may mark several eligible tracks; their summed rate is not meaningful.
+            var groupBitrate: Int? = null
+            for (index in 0 until group.length) {
+                if (!group.isTrackSelected(index)) continue
+                if (groupBitrate != null) return null
+                val format = group.getTrackFormat(index)
+                val bitrate = if (format.averageBitrate > 0) format.averageBitrate else format.peakBitrate
+                if (bitrate <= 0) return null
+                groupBitrate = bitrate
+            }
+            groupBitrate?.let { total += it; selected = true }
+        }
+        return if (selected) (total / 1_000).coerceAtLeast(1L) else null
     }
 
     private fun Player.canPlayLive(): Boolean =

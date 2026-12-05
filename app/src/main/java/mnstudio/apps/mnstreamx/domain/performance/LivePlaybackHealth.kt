@@ -14,7 +14,8 @@ data class LivePlaybackHealthSummary(
     val playerErrors: Int,
     val finished: Boolean,
     val interruptionCount: Int = 0,
-    val interruptions: List<LivePlaybackInterruption> = emptyList()
+    val interruptions: List<LivePlaybackInterruption> = emptyList(),
+    val stability: LiveStabilitySummary? = null
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -56,6 +57,7 @@ internal class LivePlaybackHealthSession(
     private val history: LivePlaybackHistorySink? = null,
     private val wallTimeMs: () -> Long = System::currentTimeMillis
 ) {
+    private val stability = LiveStabilityTelemetry(nowMs)
     private var endedAt: Long? = null
     private var firstFrameAt: Long? = null
     private var bufferingSince: Long? = null
@@ -69,9 +71,28 @@ internal class LivePlaybackHealthSession(
     private var interruption: Interruption? = null
     private val recentInterruptions = ArrayDeque<LivePlaybackInterruption>()
 
+    @Synchronized fun newTransferAttempt(): LiveTransferMeter = stability.newAttempt()
+
+    @Synchronized fun sampleBuffer(bufferMs: Long, bitrateKbps: Long?) {
+        if (endedAt == null) stability.sampleBuffer(bufferMs, bitrateKbps)
+    }
+
+    @Synchronized fun resetOutputProbe() = stability.resetOutput()
+
+    @Synchronized fun observeOutput(advanced: Boolean) {
+        if (endedAt != null) return
+        if (advanced) {
+            stability.sampleOutput(true)
+            playbackAdvanced()
+        } else if (playbackConfirmed && interruption == null && stability.sampleOutput(false)) {
+            playbackStalled()
+        }
+    }
+
     @Synchronized fun buffering() {
         if (endedAt != null || bufferingSince != null) return
         val at = nowMs()
+        stability.resetOutput()
         bufferingSince = at
         if (bufferingEvents < Int.MAX_VALUE) bufferingEvents++
         startInterruption(at, LivePlaybackInterruptionTrigger.BUFFERING)
@@ -89,6 +110,7 @@ internal class LivePlaybackHealthSession(
 
     @Synchronized fun retry() {
         if (endedAt != null) return
+        stability.resetOutput()
         if (recoveryAttempts < Int.MAX_VALUE) recoveryAttempts++
         interruption?.let {
             if (it.attempts < Int.MAX_VALUE) it.attempts++
@@ -102,6 +124,7 @@ internal class LivePlaybackHealthSession(
         details: LivePlaybackError? = null
     ) {
         if (endedAt != null) return
+        stability.resetOutput()
         if (playerErrors < Int.MAX_VALUE) playerErrors++
         val at = nowMs()
         val wasBuffering = bufferingSince != null
@@ -155,6 +178,7 @@ internal class LivePlaybackHealthSession(
         val at = nowMs()
         closeBuffer(at)
         recordInterruption(at, LivePlaybackInterruptionOutcome.STOPPED)
+        stability.resetOutput()
         playbackConfirmed = false
     }
 
@@ -163,6 +187,7 @@ internal class LivePlaybackHealthSession(
         val at = nowMs()
         closeBuffer(at)
         recordInterruption(at, LivePlaybackInterruptionOutcome.STOPPED)
+        stability.finish()
         endedAt = at
     }
 
@@ -182,7 +207,8 @@ internal class LivePlaybackHealthSession(
             interruptions = buildList {
                 interruption?.let { add(it.snapshot(end, LivePlaybackInterruptionOutcome.ACTIVE)) }
                 addAll(recentInterruptions.take(MAX_INTERRUPTION_DETAILS - size))
-            }
+            },
+            stability = stability.snapshot()
         )
     }
 

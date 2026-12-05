@@ -55,13 +55,14 @@ class ExoPlayerManager(context: Context) {
         title: String?,
         autoPlay: Boolean,
         bufferAttempt: LiveBufferAttempt?,
-        onHttpOpen: () -> Unit
+        onHttpOpen: () -> Unit,
+        transferMeter: mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter? = null
     ) {
         initialize()
         retireAttempt()
         captionAudio?.sourceLanguage(null)
         val current = LiveStartupTrace(onHttpOpen = onHttpOpen).also { trace = it }
-        val attemptRequests = LivePlaybackRequests().also { requests = it }
+        val attemptRequests = LivePlaybackRequests(transferMeter = transferMeter).also { requests = it }
         val uri = Uri.parse(url)
         val output = if (uri.isHierarchical) uri.getQueryParameter("output")?.lowercase(Locale.ROOT) else null
         val item = MediaItem.Builder().setUri(uri).setMediaId(mediaId).apply {

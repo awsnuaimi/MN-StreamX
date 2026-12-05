@@ -47,6 +47,11 @@ object DiagnosticReport {
                     "First and last two errors per interruption. Attempt 0 is before reconnecting. WATCHDOG is the app timer; NETWORK_TIMEOUT is a connection or read timeout reported by the player.",
                     "Erster und letzte zwei Fehler je Unterbrechung. Versuch 0 liegt vor dem erneuten Verbindungsaufbau. WATCHDOG ist der App-Timer; NETWORK_TIMEOUT ist ein vom Player gemeldetes Verbindungs- oder Lesezeitlimit."
                 ))
+                appendLine(text.text(
+                    "OUTPUT_PROBE يؤكد 3 عينات متتالية خلال ثانيتين على الأقل؛ لا يغيّر إعادة الاتصال. BUFFER_LEVEL من وقت الوسائط. TRANSFER لآخر محاولة فقط ويشمل بيانات قوائم HLS؛ active_kbps ليس سعة الإنترنت. declared_kbps من المسارات المحددة إذا عُرفت؛ لا يُجمع عدد من جودات HLS البديلة.",
+                    "OUTPUT_PROBE confirms 3 consecutive misses spanning at least 2 s; recovery is unchanged. BUFFER_LEVEL is media time. TRANSFER is last attempt only, includes HLS playlists; active_kbps is not link capacity. declared_kbps is known selected-track bitrate, not a sum of adaptive alternatives.",
+                    "OUTPUT_PROBE bestätigt 3 aufeinanderfolgende Fehlmessungen über mindestens 2 s; Wiederverbindung unverändert. BUFFER_LEVEL ist Medienzeit. TRANSFER gilt nur für den letzten Versuch, inklusive HLS-Listen; active_kbps ist keine Netzkapazität. declared_kbps ist die bekannte Bitrate ausgewählter Spuren, ohne Summe adaptiver Alternativen."
+                ))
                 snapshot.liveHealth.take(LivePlaybackHealthRecorder.LIMIT).forEachIndexed { index, item ->
                     val firstFrame = item.firstFrameMs?.coerceIn(0, 604_800_000)?.toString() ?: "-"
                     appendLine("#${index + 1} | duration=${item.durationMs.coerceIn(0, 604_800_000)} ms" +
@@ -56,6 +61,13 @@ object DiagnosticReport {
                         " | retries=${item.recoveryAttempts.coerceIn(0, 1_000_000)}" +
                         " | errors=${item.playerErrors.coerceIn(0, 1_000_000)} | finished=${item.finished}" +
                         " | interruptions=${item.interruptionCount.coerceIn(0, 1_000_000)}")
+                    item.stability?.let { stable ->
+                        appendLine("  LIVE_OUTPUT_PROBE | cleared=${stable.clearedSuspects.coerceIn(0, 1_000_000)} | confirmed=${stable.confirmedOutputStalls.coerceIn(0, 1_000_000)}")
+                        appendLine("  LIVE_BUFFER_LEVEL | n=${stable.bufferSamples.coerceIn(0, 1_000_000)} | min_ms=${stable.bufferMinMs?.reportDuration() ?: "-"}" +
+                            " | last_ms=${stable.bufferLastMs?.reportDuration() ?: "-"} | max_ms=${stable.bufferMaxMs?.reportDuration() ?: "-"}")
+                        appendLine("  LIVE_TRANSFER_LAST_ATTEMPT | bytes=${stable.transferBytes.coerceIn(0L, 1_000_000_000_000L)} | active_ms=${stable.transferActiveMs.reportDuration()}" +
+                            " | active_kbps=${stable.activeTransferKbps?.coerceIn(0L, 1_000_000L) ?: "-"} | declared_kbps=${stable.declaredBitrateKbps?.takeIf { it in 1..1_000_000 } ?: "-"}")
+                    }
                     item.interruptions.take(LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS).forEachIndexed { number, incident ->
                         appendInterruption(incident, "  ${number + 1}. ")
                     }

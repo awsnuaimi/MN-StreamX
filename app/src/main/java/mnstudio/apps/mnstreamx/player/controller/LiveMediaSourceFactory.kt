@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import mnstudio.apps.mnstreamx.data.network.HttpClient
 import mnstudio.apps.mnstreamx.domain.performance.LiveStartupTrace
+import mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter
 import mnstudio.apps.mnstreamx.domain.performance.PerformanceStage
 import mnstudio.apps.mnstreamx.player.recovery.LiveRecoveryErrors
 import java.io.IOException
@@ -44,12 +45,20 @@ internal object LiveMediaSourceFactory {
         return DefaultDataSource.Factory(context,http).setTransferListener(object : TransferListener {
             override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
             override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                if (isNetwork) trace.reached(PerformanceStage.LIVE_HTTP_OPEN)
+                if (isNetwork) {
+                    requests.transferMeter?.start()
+                    trace.reached(PerformanceStage.LIVE_HTTP_OPEN)
+                }
             }
             override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
-                if (isNetwork && bytesTransferred > 0) trace.reached(PerformanceStage.LIVE_FIRST_BYTE)
+                if (isNetwork && bytesTransferred > 0) {
+                    requests.transferMeter?.bytes(bytesTransferred)
+                    trace.reached(PerformanceStage.LIVE_FIRST_BYTE)
+                }
             }
-            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                if (isNetwork) requests.transferMeter?.end()
+            }
         })
     }
 
@@ -58,7 +67,10 @@ internal object LiveMediaSourceFactory {
 }
 
 /** Owns the HTTP calls of one media source through the end of their response bodies. */
-internal class LivePlaybackRequests(baseClient: OkHttpClient = LiveMediaSourceFactory.client) {
+internal class LivePlaybackRequests(
+    baseClient: OkHttpClient = LiveMediaSourceFactory.client,
+    val transferMeter: LiveTransferMeter? = null
+) {
     private val lock = Any()
     private val activeCalls = mutableSetOf<Call>()
     private var retired = false
@@ -91,6 +103,7 @@ internal class LivePlaybackRequests(baseClient: OkHttpClient = LiveMediaSourceFa
             retired = true
             activeCalls.toList().also { activeCalls.clear() }
         }
+        transferMeter?.close()
         calls.forEach(Call::cancel)
     }
 }
