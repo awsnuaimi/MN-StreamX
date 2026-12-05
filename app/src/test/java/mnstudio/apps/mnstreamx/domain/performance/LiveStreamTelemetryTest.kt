@@ -183,7 +183,9 @@ class LiveStreamTelemetryTest {
         val live = LivePlaybackHealthSummary(604_800_000L, 604_800_000L, 1_000_000,
             604_800_000L, 604_800_000L, 1_000_000, 1_000_000, true, 1_000_000,
             List(6) { incident }, LiveStabilitySummary(), StabilityEvidence(true), StabilityMemoryResult(StabilityMemoryStatus.SAVED),
-            LiveBufferDecisionSnapshot(43, LiveBufferProfile.HIGH, LiveBufferProfile.HIGH, BufferDecisionReason.LEARNED_WEAK, false), detail)
+            LiveBufferDecisionSnapshot(43, LiveBufferProfile.HIGH, LiveBufferProfile.HIGH, BufferDecisionReason.LEARNED_WEAK, false), detail,
+            HlsLiveEdgeDetail(confirmed = true, windowMs = 60_000, targetSegmentMs = 6_000,
+                reason = HlsEdgeReason.SEEK_REQUESTED, extraMs = 6_000, offsetLastMs = 24_000))
         val events = List(64) { DiagnosticEvent(it.toLong(), Long.MAX_VALUE, DiagnosticArea.CONNECTION, DiagnosticIssue.TLS) }
         val recorder = PerformanceRecorder { 0L }
         PerformanceStage.entries.filter { it != PerformanceStage.NAV_COMPOSE }.forEach { recorder.recordMillis(it, 600_000) }
@@ -195,7 +197,8 @@ class LiveStreamTelemetryTest {
             for (lang in HomeLanguage.entries) {
                 val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, emptyList(), events, lang)
                 for (marker in listOf("LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
-                    "LIVE_BUFFER_DRAIN", "LIVE_BUFFER_ALLOCATED", "LIVE_LOADING_STATE", "LIVE_BUFFERING_CONTEXT", "LIVE_RECOVERY_DECISION", "LIVE_BUFFER_PROFILE")) {
+                    "LIVE_BUFFER_DRAIN", "LIVE_BUFFER_ALLOCATED", "LIVE_LOADING_STATE", "LIVE_BUFFERING_CONTEXT", "LIVE_RECOVERY_DECISION", "LIVE_BUFFER_PROFILE",
+                    "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT")) {
                     assertEquals(8, Regex("$marker [|]").findAll(report).count())
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())

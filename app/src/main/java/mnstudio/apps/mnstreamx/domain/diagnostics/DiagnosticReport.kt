@@ -69,6 +69,10 @@ object DiagnosticReport {
                     "S4.1: last-attempt body callback gaps (≥2 s), not proof of network stall; reads may pause normally. headers measures call start to first response headers. FORMAT is a URL hint. ALLOC samples LoadControl allocation, not total RAM. ACTIVE counts position progress between nearby samples, not selection age. Recovery is unchanged.",
                     "S4.1: Datenlücken des letzten Versuchs (≥2 s) während aktiver Antwortkörper, kein Beweis für Netzstillstand; Lesepausen möglich. headers: Aufruf bis erste Antwortheader. FORMAT ist ein URL-Hinweis. ALLOC: LoadControl-Zuteilung, nicht gesamter RAM. ACTIVE: Positionsfortschritt zwischen nahen Messungen, nicht Sitzungsalter. Wiederverbindung unverändert."
                 ))
+                appendLine(text.text(
+                    "S4.2: HLS مؤكدة من manifest عند توفره. الاحتياطي طلب موضع بداية فقط، لا ضمان للـ offset. فترات التحميل المرصودة لآخر محاولة لا تقيس زمن نشر المقاطع لدى الخادم.",
+                    "S4.2: HLS confirmed by manifest when available. Reserve is a startup seek request, not guaranteed offset. Last-attempt load intervals are not server segment publication time.",
+                    "S4.2: HLS durch Manifest bestätigt, falls verfügbar. Reserve ist ein Startpositionswunsch, kein garantierter Offset. Ladeintervalle des letzten Versuchs messen keine Segmentfreigabezeit des Servers."))
                 if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
                     appendLine(text.text(
                         "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
@@ -122,6 +126,13 @@ object DiagnosticReport {
                         appendLine("  LIVE_LOADING_STATE | loading_samples=${d.loadingSamples} | buffering_samples=${d.bufferingSamples} | low_loading=${d.lowLoadingSamples} | low_idle=${d.lowIdleSamples} | load_requested=${d.loadRequestedSamples} | load_stopped_low=${d.loadStoppedLowSamples}")
                         appendLine("  LIVE_BUFFERING_CONTEXT | n=${d.bufferOnsets} | low=${d.onsetLowBuffer} | active_body=${d.onsetActiveBody} | body_gap=${d.onsetBodyGap} | loading=${d.onsetLoading} | unknown_loading=${d.onsetUnknownLoading} | at_target=${d.onsetAtTarget} | load_stopped=${d.onsetLoadStopped} | unknown_alloc=${d.onsetUnknownAlloc}")
                         appendLine("  LIVE_RECOVERY_DECISION | last_phase=${d.lastRecoveryPhase} | scheduled=${d.scheduled} | connecting=${d.connecting} | waiting_network=${d.waitingNetwork} | failed=${d.failed} | watchdog=${d.watchdogErrors} | network_timeout=${d.networkTimeoutErrors} | nonretryable=${d.nonRetryableErrors}")
+                    }
+                    item.hlsDetail?.takeIf { it.confirmed || item.streamDetail?.format?.name == "HLS" }?.let { h ->
+                        appendLine("  LIVE_HLS_TIMELINE | confirmed=${h.confirmed} | live=${h.live} | seekable=${h.seekable} | window_ms=${h.windowMs ?: "-"} | default_ms=${h.defaultPositionMs ?: "-"} | segment_target_ms=${h.targetSegmentMs ?: "-"} | segments=${h.segmentCount}")
+                        appendLine("  LIVE_EDGE_OFFSET | decision=${h.reason} | extra_requested_ms=${h.extraMs} | seek_ms=${h.seekPositionMs ?: "-"} | n=${h.offsetSamples} | min_ms=${h.offsetMinMs ?: "-"} | last_ms=${h.offsetLastMs ?: "-"} | max_ms=${h.offsetMaxMs ?: "-"}")
+                        appendLine("  LIVE_HLS_PLAYLIST_REFRESH | updates=${h.timelineUpdates} | advances=${h.playlistAdvances} | advance_max_ms=${h.playlistAdvanceMaxMs} | loads=${h.manifestLoads} | load_max_ms=${h.manifestMaxMs}")
+                        appendLine("  LIVE_HLS_SEGMENT_INTERVAL | loads=${h.mediaLoads} | load_max_ms=${h.mediaMaxMs} | completion_interval_max_ms=${h.mediaIntervalMaxMs} | idle_max_ms=${h.mediaIdleMaxMs}")
+                        appendLine("  LIVE_HLS_LOAD_WAIT | buffering_n=${h.bufferingSamples} | since_media_max_ms=${h.bufferingSinceMediaMaxMs ?: "-"} | offset_min_ms=${h.bufferingOffsetMinMs ?: "-"}")
                     }
                     item.interruptions.take(detailLimit).forEachIndexed { number, incident ->
                         appendInterruption(incident, "  ${number + 1}. ")

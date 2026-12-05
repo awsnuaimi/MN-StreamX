@@ -5,6 +5,9 @@ import mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap
 import mnstudio.apps.mnstreamx.player.caption.CaptionRenderers
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -27,6 +30,7 @@ class ExoPlayerManager(context: Context) {
     private var trace: LiveStartupTrace? = null
     private var requests: LivePlaybackRequests? = null
     private var analytics: AnalyticsListener? = null
+    private var hlsTelemetry: mnstudio.apps.mnstreamx.domain.performance.HlsLiveEdgeTelemetry? = null
     fun configureCaptionAudio(tap: CaptionAudioTap?) { captionAudio = tap }
     var player: ExoPlayer? = null
         private set
@@ -60,6 +64,7 @@ class ExoPlayerManager(context: Context) {
     ) {
         initialize()
         retireAttempt()
+        hlsTelemetry = bufferAttempt?.hls
         captionAudio?.sourceLanguage(null)
         val current = LiveStartupTrace(onHttpOpen = onHttpOpen).also { trace = it }
         val attemptRequests = LivePlaybackRequests(transferMeter = transferMeter).also { requests = it }
@@ -76,6 +81,14 @@ class ExoPlayerManager(context: Context) {
                 private fun owns(event: AnalyticsListener.EventTime): Boolean {
                     if (trace !== current || event.windowIndex !in 0 until event.timeline.windowCount) return false
                     return event.timeline.getWindow(event.windowIndex,Timeline.Window()).mediaItem.mediaId == mediaId
+                }
+                override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+                    if (!owns(eventTime)) return
+                    if (mediaLoadData.dataType == C.DATA_TYPE_MANIFEST || mediaLoadData.dataType == C.DATA_TYPE_MEDIA) {
+                        bufferAttempt?.hls?.loadCompleted(mediaLoadData.dataType == C.DATA_TYPE_MANIFEST,
+                            loadEventInfo.elapsedRealtimeMs, loadEventInfo.loadDurationMs)
+                    }
                 }
                 override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
                     if (owns(eventTime) && !tracks.isEmpty) {
@@ -109,6 +122,8 @@ class ExoPlayerManager(context: Context) {
     }
 
     internal fun retireAttempt(outcome: PerformanceOutcome = PerformanceOutcome.CANCELLED) {
+        hlsTelemetry?.close()
+        hlsTelemetry = null
         trace?.close(outcome)
         trace = null
         val retired = requests

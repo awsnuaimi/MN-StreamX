@@ -7,6 +7,9 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.exoplayer.hls.HlsManifest
+import mnstudio.apps.mnstreamx.domain.performance.HlsWindowSample
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
@@ -210,6 +213,8 @@ internal class PlayerPlaybackSession(
         }
         val mediaId = "${selected.id}:$request"
         var bufferAttempt: LiveBufferAttempt? = null
+        val hls = measurement.newHlsAttempt()
+        var startupSeekPending = false
         measurement.setStreamFormat(LiveStreamFormatHint.from(selected.streamUrl))
         val startedAt = System.nanoTime()
         var firstFrameRecorded = false
@@ -237,6 +242,7 @@ internal class PlayerPlaybackSession(
                 val playbackAllowed = created.canPlayLive()
                 val currentItem = created.currentMediaItem?.mediaId == mediaId
                 if (playbackAllowed && currentItem) {
+                    hls.offset(created.currentLiveOffset)
                     measurement.sampleStream(position, created.totalBufferedDuration, created.isPlaying,
                         created.playbackState == Player.STATE_BUFFERING, created.isLoading,
                         bufferAttempt?.loadingObservation())
@@ -283,9 +289,44 @@ internal class PlayerPlaybackSession(
         }
 
         listener = object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (!isCurrent() || timeline.isEmpty) return
+                val index = created.currentMediaItemIndex
+                if (index !in 0 until timeline.windowCount) return
+                val window = timeline.getWindow(index, Timeline.Window())
+                if (window.isPlaceholder || window.mediaItem.mediaId != mediaId) return
+                val manifest = window.manifest as? HlsManifest ?: return
+                val playlist = manifest.mediaPlaylist
+                val sample = HlsWindowSample(window.durationMs, window.defaultPositionMs,
+                    if (playlist.targetDurationUs > 0) playlist.targetDurationUs / 1_000L else -1L,
+                    playlist.mediaSequence, playlist.segments.size, window.isDynamic,
+                    window.isSeekable, window.isLive && !playlist.hasEndTag)
+                hls.timeline(sample, SystemClock.elapsedRealtime())
+                if (!hls.needsDecision()) return
+                // Only an initial selection, never an established session/reconnect or VOD resume.
+                // The resource guard is checked immediately before requesting the optional seek.
+                controller.checkBufferMemory(decision)
+                val starting = !automatic && !(resume && !wasLive) && !firstFrameRecorded &&
+                    !firstProgressReported && created.playbackState == Player.STATE_BUFFERING &&
+                    !created.isPlaying && created.canPlayLive() &&
+                    created.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                val plan = hls.decide(decision.profile(), sample, created.currentPosition, starting)
+                plan?.positionMs?.let { target ->
+                    startupSeekPending = true
+                    try { created.seekTo(target) } catch (_: IllegalStateException) {
+                        startupSeekPending = false
+                        hls.seekRejected()
+                    } catch (_: IllegalArgumentException) {
+                        startupSeekPending = false
+                        hls.seekRejected()
+                    }
+                }
+            }
+
             override fun onRenderedFirstFrame() {
                 if (!isCurrent() || firstFrameRecorded) return
                 firstFrameRecorded = true
+                startupSeekPending = false
                 health?.firstFrame()
                 LoadTimings.recordSince(LoadTimings.Stage.FIRST_FRAME, startedAt)
                 onStarted(selected, mediaId)
@@ -295,6 +336,8 @@ internal class PlayerPlaybackSession(
                 val buffering = playbackState == Player.STATE_BUFFERING
                 val showBuffering = buffering && created.canPlayLive()
                 onBuffering(selected, showBuffering)
+                if (showBuffering && firstProgressReported) hls.bufferingOnset(
+                    SystemClock.elapsedRealtime(), created.currentLiveOffset)
                 if (showBuffering) health?.buffering(created.totalBufferedDuration, created.isLoading,
                     bufferAttempt?.loadingObservation()) else health?.bufferEnded()
                 if (playbackState == Player.STATE_ENDED && created.playWhenReady) {
@@ -315,7 +358,11 @@ internal class PlayerPlaybackSession(
                 reason: Int
             ) {
                 if (isCurrent() && reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    measurement.playbackSuspended()
+                    if (startupSeekPending && !firstFrameRecorded && !firstProgressReported) {
+                        startupSeekPending = false
+                        measurement.resetStreamSample()
+                        measurement.resetOutputProbe()
+                    } else measurement.playbackSuspended()
                 }
             }
 
@@ -327,7 +374,7 @@ internal class PlayerPlaybackSession(
         onBuffering(selected, showBuffering)
         if (showBuffering) health?.buffering()
         try {
-            val attempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision)
+            val attempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision, hls)
             bufferAttempt = attempt
             controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, attempt,
                 measurement.newTransferAttempt()) {

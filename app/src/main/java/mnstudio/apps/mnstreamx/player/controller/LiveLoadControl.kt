@@ -13,10 +13,11 @@ import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
 import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferLoading
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 import mnstudio.apps.mnstreamx.domain.performance.LiveLoadObservation
+import mnstudio.apps.mnstreamx.domain.performance.HlsLiveEdgeTelemetry
 
 /** The selection key is shared only by media items created for the same channel selection. */
 internal class LiveBufferAttempt(val selection: Any, val afterInterruption: Boolean,
-    val decision: AdaptiveBufferDecision? = null) {
+    val decision: AdaptiveBufferDecision? = null, val hls: HlsLiveEdgeTelemetry? = null) {
     fun profile() = decision?.profile() ?: LiveBufferProfile.NORMAL
 
     @Volatile private var observation: LiveLoadObservation? = null
