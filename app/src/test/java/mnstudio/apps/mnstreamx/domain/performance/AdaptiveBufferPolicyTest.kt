@@ -34,8 +34,8 @@ class AdaptiveBufferPolicyTest {
         val ledger = StabilityLedger()
         ledger.update(key(), StabilityEvidence(true, lowBuffer = 5, validPlayMs = 600_000), now)
         val original = ledger.state()
-        assertEquals(70, ledger.lookup(key(), now + StabilityLedger.HALF_LIFE).score)
-        assertEquals(StabilityRecommendation.UNKNOWN, ledger.lookup(key(), now + StabilityLedger.HALF_LIFE).recommendation)
+        assertEquals(64, ledger.lookup(key(), now + StabilityLedger.HALF_LIFE).score)
+        assertEquals(StabilityRecommendation.HIGH, ledger.lookup(key(), now + StabilityLedger.HALF_LIFE).recommendation)
         assertNull(ledger.lookup(key(), now + StabilityLedger.TTL + 1).score)
         assertNull(ledger.lookup(key(), now - 1).score)
         assertEquals(original, ledger.state())
@@ -143,4 +143,31 @@ class AdaptiveBufferPolicyTest {
             }
         } finally { CaptionDiagnosticJournal.clear() }
     }
-}
+
+    @Test fun retainedHighIsAppliedAndUnknownReasonsReachExportedReport() {
+        val ledger = StabilityLedger()
+        ledger.update(key(), StabilityEvidence(true, lowBuffer = 5, validPlayMs = 600_000), now)
+        val later = now + StabilityLedger.HALF_LIFE
+        val high = AdaptiveBufferDecision.select(true, ledger.lookup(key(), later), ample)
+        assertEquals(LiveBufferProfile.HIGH, high.profile())
+        assertEquals(BufferDecisionReason.LEARNED_WEAK, high.snapshot().reason)
+        val missing = AdaptiveBufferDecision.select(true, ledger.lookup(key("other"), later), ample)
+        val expired = AdaptiveBufferDecision.select(true, ledger.lookup(key(), now + StabilityLedger.TTL + 1), ample)
+        val clock = AdaptiveBufferDecision.select(true, ledger.lookup(key(), now - 1), ample)
+        val lowEvidence = StabilityLedger().apply { update(key(), StabilityEvidence(true, lowBuffer = 1), now) }
+        val insufficient = AdaptiveBufferDecision.select(true, lowEvidence.lookup(key(), now), ample)
+        val decisions = listOf(high, missing, expired, clock, insufficient)
+        assertTrue(decisions.drop(1).all { it.profile() == LiveBufferProfile.NORMAL })
+        val snapshot = diagnosticSnapshot().copy(liveHealth = decisions.map {
+            LivePlaybackHealthSession({ 0L }, stabilityIdentity = key(), bufferDecision = it).snapshot()
+        })
+        for (lang in HomeLanguage.entries) {
+            val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, emptyList(), emptyList(), lang)
+            for (reason in listOf("LEARNED_WEAK", "NO_RECORD", "EXPIRED", "CLOCK_ROLLBACK", "INSUFFICIENT_EVIDENCE")) {
+                assertTrue(report.contains("reason=$reason"))
+            }
+            assertFalse(report.contains(key().profile))
+            assertTrue(report.toByteArray().size <= DiagnosticReport.MAX_BYTES)
+        }
+    }
+

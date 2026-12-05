@@ -8,7 +8,10 @@ enum class LiveBufferProfile(val startMs: Int, val minMs: Int, val maxMs: Int,
     MAXIMUM(3_000, 15_000, 30_000, 8_000, 10_000, 12_000)
 }
 
-enum class BufferDecisionReason { UNIDENTIFIED, MEMORY_LOADING, NO_EVIDENCE, LEARNED_NORMAL, LEARNED_WEAK, RESOURCE_GUARD }
+enum class BufferDecisionReason {
+    UNIDENTIFIED, MEMORY_LOADING, NO_EVIDENCE, LEARNED_NORMAL, LEARNED_WEAK, RESOURCE_GUARD,
+    NO_RECORD, EXPIRED, CLOCK_ROLLBACK, INSUFFICIENT_EVIDENCE, INCONCLUSIVE_SCORE
+}
 
 data class LiveBufferDecisionSnapshot(val priorScore: Int?, val requested: LiveBufferProfile,
     val effective: LiveBufferProfile, val reason: BufferDecisionReason, val downgraded: Boolean,
@@ -45,7 +48,14 @@ internal class AdaptiveBufferDecision private constructor(initial: LiveBufferDec
             val reason = when {
                 !identified -> BufferDecisionReason.UNIDENTIFIED
                 learned == null -> BufferDecisionReason.MEMORY_LOADING
-                learned.recommendation == StabilityRecommendation.UNKNOWN -> BufferDecisionReason.NO_EVIDENCE
+                learned.recommendation == StabilityRecommendation.UNKNOWN -> when (learned.lookupReason) {
+                    StabilityLookupReason.NO_RECORD -> BufferDecisionReason.NO_RECORD
+                    StabilityLookupReason.EXPIRED -> BufferDecisionReason.EXPIRED
+                    StabilityLookupReason.CLOCK_ROLLBACK -> BufferDecisionReason.CLOCK_ROLLBACK
+                    StabilityLookupReason.INSUFFICIENT_EVIDENCE -> BufferDecisionReason.INSUFFICIENT_EVIDENCE
+                    StabilityLookupReason.INCONCLUSIVE_SCORE -> BufferDecisionReason.INCONCLUSIVE_SCORE
+                    else -> BufferDecisionReason.NO_EVIDENCE
+                }
                 requested == LiveBufferProfile.NORMAL -> BufferDecisionReason.LEARNED_NORMAL
                 else -> BufferDecisionReason.LEARNED_WEAK
             }

@@ -29,8 +29,8 @@ class LiveStabilityMemoryTest {
         assertNull(ledger.update(key(), StabilityEvidence(false, lowBuffer = 1), now).score)
         assertEquals(64, ledger.update(key(), StabilityEvidence(false, lowBuffer = 2), now).score)
         val later = ledger.update(key(), StabilityEvidence(false, lowBuffer = 3), now + StabilityLedger.HALF_LIFE)
-        assertEquals(46, later.score)
-        assertEquals(StabilityRecommendation.HIGH, later.recommendation)
+        assertEquals(28, later.score)
+        assertEquals(StabilityRecommendation.MAXIMUM, later.recommendation)
         assertNull(ledger.update(key(), StabilityEvidence(false), now + StabilityLedger.HALF_LIFE + StabilityLedger.TTL + 1).score)
     }
 
@@ -50,7 +50,7 @@ class LiveStabilityMemoryTest {
         assertEquals(1, ledger.update(key(caption = true), StabilityEvidence(true, server5xx = 1, lastServer5xxAtMs = now), now).provider5xxChannels)
         val second = ledger.update(key("8"), StabilityEvidence(false, server5xx = 1, offline = 1, lastServer5xxAtMs = now, lastOfflineAtMs = now), now)
         assertEquals(2, second.provider5xxChannels); assertTrue(second.recentOffline); assertNull(second.score)
-        val expired = ledger.update(key(), StabilityEvidence(false), now + StabilityLedger.HALF_LIFE + 1)
+        val expired = ledger.update(key(), StabilityEvidence(false), now + StabilityLedger.EVENT_WINDOW_MS + 1)
         assertEquals(0, expired.provider5xxChannels); assertFalse(expired.recentOffline)
     }
 
@@ -157,4 +157,57 @@ class LiveStabilityMemoryTest {
         assertTrue(out.size() <= StabilityLedgerCodec.MAX_BYTES)
         assertNull(ledger.update(key("199"), StabilityEvidence(false), now - 1).score)
     }
+
+    @Test fun weakScoreSurvivesLongIdleAndLegacyCodecWithoutRefreshingTtl() {
+        val ledger = StabilityLedger()
+        ledger.update(key(), StabilityEvidence(false, validPlayMs = 701_677, lowBuffer = 9,
+            lowBufferPoints = 57.0, lowBufferPointsAtMs = now), now)
+        val bytes = ByteArrayOutputStream().also { StabilityLedgerCodec.write(it, ledger.state()) }.toByteArray()
+        val stored = StabilityLedgerCodec.read(ByteArrayInputStream(bytes))
+        val restored = StabilityLedger(stored)
+        for (elapsed in listOf(0L, 30 * 60_000L, StabilityLedger.HALF_LIFE,
+            12 * 60 * 60_000L, StabilityLedger.TTL)) {
+            val result = restored.lookup(key(), now + elapsed)
+            assertEquals(StabilityRecommendation.HIGH, result.recommendation)
+            assertEquals(StabilityLookupReason.AVAILABLE, result.lookupReason)
+        }
+        assertEquals(stored, restored.state())
+        assertEquals(StabilityLookupReason.EXPIRED, restored.lookup(key(), now + StabilityLedger.TTL + 1).lookupReason)
+    }
+
+    @Test fun onlyCleanPlaybackCanClearRetainedHighBeforeExpiry() {
+        val ledger = StabilityLedger()
+        ledger.update(key(), StabilityEvidence(false, validPlayMs = 700_000, lowBuffer = 5), now)
+        val later = now + StabilityLedger.HALF_LIFE
+        assertEquals(64, ledger.lookup(key(), later).score)
+        assertEquals(StabilityRecommendation.HIGH, ledger.update(key(), StabilityEvidence(false,
+            validPlayMs = 600_000, access = 1), later).recommendation)
+        assertEquals(StabilityRecommendation.HIGH, ledger.update(key(), StabilityEvidence(false,
+            validPlayMs = 119_999), later).recommendation)
+        assertEquals(76, ledger.update(key(), StabilityEvidence(false, validPlayMs = 240_000), later).score)
+        assertEquals(StabilityRecommendation.NORMAL, ledger.update(key(), StabilityEvidence(false,
+            validPlayMs = 240_000), later + 240_000).recommendation)
+    }
+
+    @Test fun idleTimeDoesNotRetainProviderOrNetworkWarningsForTwoHours() {
+        val ledger = StabilityLedger()
+        ledger.update(key(), StabilityEvidence(false, lowBuffer = 5, server5xx = 1, offline = 1,
+            lastServer5xxAtMs = now, lastOfflineAtMs = now), now)
+        val later = ledger.lookup(key(), now + StabilityLedger.EVENT_WINDOW_MS + 1)
+        assertEquals(0, later.provider5xxChannels)
+        assertFalse(later.recentOffline)
+        assertTrue(later.recommendation in listOf(StabilityRecommendation.HIGH, StabilityRecommendation.MAXIMUM))
+    }
+
+    @Test fun lookupDistinguishesAbsenceExpirationClockAndInsufficientEvidence() {
+        val ledger = StabilityLedger()
+        assertEquals(StabilityLookupReason.NO_RECORD, ledger.lookup(key(), now).lookupReason)
+        ledger.update(key(), StabilityEvidence(false, lowBuffer = 1), now)
+        assertEquals(StabilityLookupReason.INSUFFICIENT_EVIDENCE, ledger.lookup(key(), now).lookupReason)
+        assertEquals(StabilityLookupReason.CLOCK_ROLLBACK, ledger.lookup(key(), now - 1).lookupReason)
+        assertEquals(StabilityLookupReason.EXPIRED, ledger.lookup(key(), now + StabilityLedger.TTL + 1).lookupReason)
+        val unclear = StabilityLedger(StabilityLedgerState(mapOf(key().profile to StabilityRisk(30.0, 600_000, now))))
+        assertEquals(StabilityLookupReason.INCONCLUSIVE_SCORE, unclear.lookup(key(), now).lookupReason)
+    }
+
 }

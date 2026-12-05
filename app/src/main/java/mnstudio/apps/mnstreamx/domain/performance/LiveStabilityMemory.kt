@@ -136,6 +136,8 @@ internal class StabilityEvidenceCollector(captionTap: Boolean,
 
 enum class StabilityRecommendation { UNKNOWN, NORMAL, HIGH, MAXIMUM }
 enum class StabilityMemoryStatus { ACTIVE, QUEUED, SAVED, MEMORY_ONLY, SKIPPED, UNAVAILABLE }
+/** Reason for a lookup; expired records may already have been pruned. */
+enum class StabilityLookupReason { UNSPECIFIED, NO_RECORD, EXPIRED, CLOCK_ROLLBACK, INSUFFICIENT_EVIDENCE, INCONCLUSIVE_SCORE, AVAILABLE }
 
 data class StabilityMemoryResult(
     val status: StabilityMemoryStatus,
@@ -143,7 +145,8 @@ data class StabilityMemoryResult(
     val score: Int? = null,
     val recommendation: StabilityRecommendation = StabilityRecommendation.UNKNOWN,
     val provider5xxChannels: Int = 0,
-    val recentOffline: Boolean = false
+    val recentOffline: Boolean = false,
+    val lookupReason: StabilityLookupReason = StabilityLookupReason.UNSPECIFIED
 )
 
 internal data class StabilityRisk(val points: Double, val observedMs: Long, val updatedAt: Long)
@@ -154,7 +157,7 @@ internal data class StabilityLedgerState(
     val offlineAt: Long? = null
 )
 
-/** Bounded observation-only ledger. The recommendation never controls the player in S2. */
+/** Bounded ledger; S3 reads recommendations only at a new channel selection. */
 internal class StabilityLedger(initial: StabilityLedgerState = StabilityLedgerState()) {
     private val profiles = initial.profiles.toMutableMap()
     private val serverEvents = initial.serverEvents.toMutableList()
@@ -172,14 +175,14 @@ internal class StabilityLedger(initial: StabilityLedgerState = StabilityLedgerSt
             val observed = ((previous?.observedMs ?: 0L) + evidence.validPlayMs).coerceAtMost(3_600_000L)
             profiles[key.profile] = StabilityRisk(((previous?.points ?: 0.0) + penalty - credit).coerceIn(0.0, 100.0), observed, now)
         }
-        evidence.lastServer5xxAtMs?.takeIf { evidence.server5xx > 0 && now - it in 0..HALF_LIFE }?.let { at ->
+        evidence.lastServer5xxAtMs?.takeIf { evidence.server5xx > 0 && now - it in 0..EVENT_WINDOW_MS }?.let { at ->
             val previousEvent = serverEvents.firstOrNull { it.endpoint == key.endpoint && it.channel == key.channel }
             if (previousEvent == null || at >= previousEvent.at) {
                 serverEvents.removeAll { it.endpoint == key.endpoint && it.channel == key.channel }
                 serverEvents.add(StabilityServerEvent(key.endpoint, key.channel, at))
             }
         }
-        evidence.lastOfflineAtMs?.takeIf { evidence.offline > 0 && now - it in 0..HALF_LIFE }?.let { at ->
+        evidence.lastOfflineAtMs?.takeIf { evidence.offline > 0 && now - it in 0..EVENT_WINDOW_MS }?.let { at ->
             offlineAt = maxOf(offlineAt ?: at, at)
         }
         prune(now)
@@ -190,41 +193,56 @@ internal class StabilityLedger(initial: StabilityLedgerState = StabilityLedgerSt
         recommendation(state(), key, now)
 
     companion object {
-        const val HALF_LIFE = 30 * 60 * 1_000L
-        const val TTL = 6 * 60 * 60 * 1_000L
+        const val HALF_LIFE = 120 * 60 * 1_000L
+        const val TTL = 24 * 60 * 60 * 1_000L
+        // Provider/network events remain recent for only 30 minutes.
+        const val EVENT_WINDOW_MS = 30 * 60 * 1_000L
+        private const val HIGH_RISK_FLOOR = 36.0
         const val MAX_PROFILES = 128
         const val MAX_SERVER_EVENTS = 64
 
         /** Reads an immutable published state without refreshing TTL or changing any score. */
         fun recommendation(state: StabilityLedgerState, key: StabilityIdentity, now: Long): StabilityMemoryResult {
-            val current = state.profiles[key.profile]?.takeIf { now - it.updatedAt in 0..TTL }
-                ?.let { decay(it, now) }
+            val stored = state.profiles[key.profile]
+            val current = stored?.takeIf { now - it.updatedAt in 0..TTL }?.let { decay(it, now) }
             val currentScore = score(current)
-            return StabilityMemoryResult(StabilityMemoryStatus.ACTIVE, currentScore, currentScore,
-                when {
+            val recommendation = when {
                     currentScore == null -> StabilityRecommendation.UNKNOWN
                     currentScore <= 40 -> StabilityRecommendation.MAXIMUM
                     currentScore <= 64 -> StabilityRecommendation.HIGH
                     currentScore >= 80 && (current?.observedMs ?: 0L) >= 120_000L -> StabilityRecommendation.NORMAL
                     else -> StabilityRecommendation.UNKNOWN
-                }, state.serverEvents.count { it.endpoint == key.endpoint && now - it.at in 0..HALF_LIFE },
-                state.offlineAt?.let { now - it in 0..HALF_LIFE } == true)
+            }
+            val reason = when {
+                stored == null -> StabilityLookupReason.NO_RECORD
+                now < stored.updatedAt -> StabilityLookupReason.CLOCK_ROLLBACK
+                current == null -> StabilityLookupReason.EXPIRED
+                currentScore == null -> StabilityLookupReason.INSUFFICIENT_EVIDENCE
+                recommendation == StabilityRecommendation.UNKNOWN -> StabilityLookupReason.INCONCLUSIVE_SCORE
+                else -> StabilityLookupReason.AVAILABLE
+            }
+            return StabilityMemoryResult(StabilityMemoryStatus.ACTIVE, currentScore, currentScore,
+                recommendation, state.serverEvents.count { it.endpoint == key.endpoint && now - it.at in 0..EVENT_WINDOW_MS },
+                state.offlineAt?.let { now - it in 0..EVENT_WINDOW_MS } == true, reason)
         }
 
-        private fun score(value: StabilityRisk?): Int? = value?.takeIf { it.observedMs >= 120_000 || it.points >= 36 }
+        private fun score(value: StabilityRisk?): Int? = value?.takeIf { it.observedMs >= 120_000 || it.points > HIGH_RISK_FLOOR - 0.5 }
             ?.let { (100.0 - it.points).roundToInt().coerceIn(0, 100) }
         private fun decay(value: StabilityRisk, now: Long): StabilityRisk {
             val factor = stabilityDecay(value.updatedAt, now)
-            return StabilityRisk(value.points * factor, (value.observedMs * factor).toLong(), now)
+            // Time may soften MAXIMUM to HIGH, but cannot clear established HIGH by itself.
+            // A validated clean session applies credit in update(); TTL still expires old records.
+            val floor = if (value.points > HIGH_RISK_FLOOR - 0.5) minOf(value.points, HIGH_RISK_FLOOR) else 0.0
+            return StabilityRisk(maxOf(value.points * factor, floor), (value.observedMs * factor).toLong(), now)
         }
     }
 
     private fun prune(now: Long) {
         profiles.entries.removeAll { now - it.value.updatedAt !in 0..TTL }
         while (profiles.size > MAX_PROFILES) profiles.remove(profiles.minByOrNull { it.value.updatedAt }!!.key)
-        serverEvents.removeAll { now - it.at !in 0..HALF_LIFE }
+        serverEvents.removeAll { now - it.at !in 0..EVENT_WINDOW_MS }
         while (serverEvents.size > MAX_SERVER_EVENTS) serverEvents.removeAt(serverEvents.indices.minByOrNull { serverEvents[it].at }!!)
-        offlineAt = offlineAt?.takeIf { now - it in 0..HALF_LIFE }
+        offlineAt = offlineAt?.takeIf { now - it in 0..EVENT_WINDOW_MS }
     }
     fun state() = StabilityLedgerState(profiles.toMap(), serverEvents.toList(), offlineAt)
 
