@@ -96,6 +96,10 @@ internal class LiveTransferMeter(private val nowMs: () -> Long) {
         details.bodyEnded(now)
     }
 
+    @Synchronized fun afterHeadersCompleted(elapsedMs: Long) {
+        if (!closed) details.afterHeadersCompleted(elapsedMs)
+    }
+
     @Synchronized fun responseHeaders(elapsedMs: Long) {
         if (!closed) details.responseHeaders(elapsedMs)
     }

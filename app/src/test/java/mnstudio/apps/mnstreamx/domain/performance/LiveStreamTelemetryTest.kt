@@ -198,7 +198,7 @@ class LiveStreamTelemetryTest {
                 val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, emptyList(), events, lang)
                 for (marker in listOf("LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
                     "LIVE_BUFFER_DRAIN", "LIVE_BUFFER_ALLOCATED", "LIVE_LOADING_STATE", "LIVE_BUFFERING_CONTEXT", "LIVE_RECOVERY_DECISION", "LIVE_BUFFER_PROFILE",
-                    "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT")) {
+                    "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_WINDOW_DISTANCE", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT")) {
                     assertEquals(8, Regex("$marker [|]").findAll(report).count())
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())
@@ -207,5 +207,27 @@ class LiveStreamTelemetryTest {
                 assertTrue(report.toByteArray().size <= DiagnosticReport.MAX_BYTES)
             }
         } finally { CaptionDiagnosticJournal.clear() }
+    }
+
+    @Test fun completedPostHeaderTimingIsIndependentAndFrozenOnRetirement() {
+        val meter = LiveTransferMeter { 0L }
+        meter.responseHeaders(90)
+        meter.afterHeadersCompleted(11_000)
+        meter.afterHeadersCompleted(50)
+        meter.close(); meter.afterHeadersCompleted(99_000)
+        assertEquals(1, meter.detailSnapshot().headersCount)
+        assertEquals(90L, meter.detailSnapshot().headersMaxMs)
+        assertEquals(2, meter.detailSnapshot().afterHeadersCount)
+        assertEquals(11_000L, meter.detailSnapshot().afterHeadersMaxMs)
+    }
+
+    @Test fun policyEventsAreBoundedToSession() {
+        val session = LivePlaybackHealthSession({ 0L })
+        session.recoveryPolicy(mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent.STABLE_RESET)
+        session.recoveryPolicy(mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent.WINDOW_PRIORITY)
+        session.finish()
+        session.recoveryPolicy(mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent.WINDOW_PRIORITY)
+        assertEquals(1, session.snapshot().streamDetail!!.stableResets)
+        assertEquals(1, session.snapshot().streamDetail!!.windowPriorityRequests)
     }
 }

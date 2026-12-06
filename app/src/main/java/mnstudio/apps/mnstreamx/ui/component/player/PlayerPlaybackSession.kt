@@ -91,7 +91,8 @@ internal class PlayerPlaybackSession(
             )
         },
         canRetry = { started && isSelected(channel) && player?.canPlayLive() == true },
-        nowMs = SystemClock::elapsedRealtime
+        nowMs = SystemClock::elapsedRealtime,
+        onPolicyEvent = { event -> health?.recoveryPolicy(event) }
     )
 
     private var captionAudio: mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap? = null
@@ -243,6 +244,7 @@ internal class PlayerPlaybackSession(
                 val currentItem = created.currentMediaItem?.mediaId == mediaId
                 if (playbackAllowed && currentItem) {
                     hls.offset(created.currentLiveOffset)
+                    hls.windowDistance(created.duration, position)
                     measurement.sampleStream(position, created.totalBufferedDuration, created.isPlaying,
                         created.playbackState == Player.STATE_BUFFERING, created.isLoading,
                         bufferAttempt?.loadingObservation())
@@ -276,11 +278,12 @@ internal class PlayerPlaybackSession(
                     recovery.playbackAdvanced()
                     if (!firstProgressReported) {
                         firstProgressReported = true
+                        hls.finishStartup()
                         onError(selected, null)
                     }
                 } else {
                     measurement.observeOutput(false, created.totalBufferedDuration)
-                    recovery.awaitingPlayback()
+                    recovery.awaitingPlayback(outputSuspect = true)
                 }
                 previousPosition = position
                 previousVideoCounters = videoCounters
@@ -301,7 +304,8 @@ internal class PlayerPlaybackSession(
                     if (playlist.targetDurationUs > 0) playlist.targetDurationUs / 1_000L else -1L,
                     playlist.mediaSequence, playlist.segments.size, window.isDynamic,
                     window.isSeekable, window.isLive && !playlist.hasEndTag)
-                hls.timeline(sample, SystemClock.elapsedRealtime())
+                val now = SystemClock.elapsedRealtime()
+                hls.timeline(sample, now)
                 if (!hls.needsDecision()) return
                 // Only an initial selection, never an established session/reconnect or VOD resume.
                 // The resource guard is checked immediately before requesting the optional seek.
@@ -310,7 +314,7 @@ internal class PlayerPlaybackSession(
                     !firstProgressReported && created.playbackState == Player.STATE_BUFFERING &&
                     !created.isPlaying && created.canPlayLive() &&
                     created.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                val plan = hls.decide(decision.profile(), sample, created.currentPosition, starting)
+                val plan = hls.decide(decision.profile(), sample, created.currentPosition, starting, now)
                 plan?.positionMs?.let { target ->
                     startupSeekPending = true
                     try { created.seekTo(target) } catch (_: IllegalStateException) {
@@ -326,6 +330,7 @@ internal class PlayerPlaybackSession(
             override fun onRenderedFirstFrame() {
                 if (!isCurrent() || firstFrameRecorded) return
                 firstFrameRecorded = true
+                hls.finishStartup()
                 startupSeekPending = false
                 health?.firstFrame()
                 LoadTimings.recordSince(LoadTimings.Stage.FIRST_FRAME, startedAt)
@@ -337,7 +342,7 @@ internal class PlayerPlaybackSession(
                 val showBuffering = buffering && created.canPlayLive()
                 onBuffering(selected, showBuffering)
                 if (showBuffering && firstProgressReported) hls.bufferingOnset(
-                    SystemClock.elapsedRealtime(), created.currentLiveOffset)
+                    SystemClock.elapsedRealtime(), created.currentLiveOffset, created.duration, created.currentPosition)
                 if (showBuffering) health?.buffering(created.totalBufferedDuration, created.isLoading,
                     bufferAttempt?.loadingObservation()) else health?.bufferEnded()
                 if (playbackState == Player.STATE_ENDED && created.playWhenReady) {
@@ -362,7 +367,10 @@ internal class PlayerPlaybackSession(
                         startupSeekPending = false
                         measurement.resetStreamSample()
                         measurement.resetOutputProbe()
-                    } else measurement.playbackSuspended()
+                    } else {
+                        measurement.playbackSuspended()
+                        recovery.resetStability()
+                    }
                 }
             }
 
@@ -420,7 +428,9 @@ internal class PlayerPlaybackSession(
         PlaybackDiagnostics.record(error)
         onBuffering(channel, false)
         onError(channel, error.errorCodeName)
-        recovery.error(decision.retryable, decision.retryAfterMs)
+        recovery.error(decision.retryable, decision.retryAfterMs,
+            behindLiveWindow = origin == LivePlaybackErrorOrigin.PLAYER && decision.httpStatus == null &&
+                error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
     }
 
     private fun stopProgressMonitor() {

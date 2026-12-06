@@ -121,4 +121,63 @@ class HlsLiveEdgePolicyTest {
         assertEquals(18_000L, session.snapshot().hlsDetail!!.offsetLastMs)
         assertFalse(session.newHlsAttempt().needsDecision())
     }
+
+    @Test fun shortWindowCanGrowDuringStartupButOnlyOneSeekIsRequested() {
+        val meter = HlsLiveEdgeTelemetry()
+        val short = window.copy(durationMs = 6_000, defaultPositionMs = 0, segmentCount = 1)
+        meter.timeline(short, 0)
+        assertEquals(HlsEdgeReason.UNSAFE_WINDOW, meter.decide(LiveBufferProfile.HIGH, short, 0, true, 0)?.reason)
+        assertTrue(meter.needsDecision())
+        meter.timeline(window, 6_000)
+        assertEquals(HlsEdgeReason.SEEK_REQUESTED, meter.decide(LiveBufferProfile.HIGH, window, 42_000, true, 6_000)?.reason)
+        assertFalse(meter.needsDecision())
+        assertEquals(2, meter.snapshot().decisionEvaluations)
+        assertEquals(1, meter.snapshot().decisionDeferred)
+    }
+
+    @Test fun deferredDecisionIsBoundedAndNeverSeeksAfterPlaybackStarts() {
+        val short = window.copy(durationMs = 6_000, defaultPositionMs = 0, segmentCount = 1)
+        val meter = HlsLiveEdgeTelemetry()
+        repeat(3) { meter.decide(LiveBufferProfile.HIGH, short, 0, true, it * 1_000L) }
+        assertFalse(meter.needsDecision())
+        assertNull(meter.decide(LiveBufferProfile.HIGH, window, 42_000, true, 3_000))
+        val late = HlsLiveEdgeTelemetry()
+        late.decide(LiveBufferProfile.HIGH, short, 0, true, 0)
+        assertNull(late.decide(LiveBufferProfile.HIGH, window, 42_000, true, 12_001))
+        val playing = HlsLiveEdgeTelemetry()
+        playing.decide(LiveBufferProfile.HIGH, short, 0, true, 0)
+        playing.finishStartup()
+        assertNull(playing.decide(LiveBufferProfile.HIGH, window, 42_000, true, 6_000))
+    }
+
+    @Test fun relativeDistanceDoesNotInventAbsoluteOffset() {
+        val meter = HlsLiveEdgeTelemetry()
+        meter.windowDistance(60_000, 42_000)
+        meter.timeline(window, 100)
+        meter.offset(Long.MIN_VALUE)
+        meter.windowDistance(-1, 0); meter.windowDistance(60_000, -1)
+        meter.windowDistance(60_000, 60_001)
+        meter.windowDistance(60_000, 42_000)
+        meter.windowDistance(60_000, 55_000)
+        meter.bufferingOnset(1_000, Long.MIN_VALUE, 60_000, 59_000)
+        assertEquals(0, meter.snapshot().offsetSamples)
+        assertEquals(2, meter.snapshot().windowDistanceSamples)
+        assertEquals(5_000L, meter.snapshot().windowDistanceMinMs)
+        assertEquals(18_000L, meter.snapshot().windowDistanceMaxMs)
+        assertEquals(1_000L, meter.snapshot().bufferingWindowDistanceMinMs)
+        meter.close(); meter.windowDistance(60_000, 0)
+        assertEquals(2, meter.snapshot().windowDistanceSamples)
+    }
+
+    @Test fun unsuccessfulManifestLoadsRemainSeparateFromSuccessfulLoads() {
+        val meter = HlsLiveEdgeTelemetry()
+        meter.manifestUnsuccessful(12_000, false)
+        meter.manifestUnsuccessful(5_000, true)
+        meter.loadCompleted(true, 13_000, 100)
+        meter.close(); meter.manifestUnsuccessful(99_000, false)
+        assertEquals(1, meter.snapshot().manifestErrors)
+        assertEquals(1, meter.snapshot().manifestCancelled)
+        assertEquals(12_000L, meter.snapshot().manifestUnsuccessfulMaxMs)
+        assertEquals(100L, meter.snapshot().manifestMaxMs)
+    }
 }

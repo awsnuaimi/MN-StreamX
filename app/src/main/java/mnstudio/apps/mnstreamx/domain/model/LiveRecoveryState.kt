@@ -1,5 +1,7 @@
 package mnstudio.apps.mnstreamx.domain.model
 
+enum class LiveRecoveryPolicyEvent { STABLE_RESET, WINDOW_PRIORITY }
+
 enum class LiveRecoveryPhase { NONE, WAITING_NETWORK, SCHEDULED, CONNECTING, FAILED }
 
 /** Session state with the next scheduled attempt on the elapsed realtime clock, if available. */

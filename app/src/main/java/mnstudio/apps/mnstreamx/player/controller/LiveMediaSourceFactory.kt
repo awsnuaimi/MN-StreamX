@@ -74,7 +74,7 @@ internal class LivePlaybackRequests(
 ) {
     private val lock = Any()
     // This map already owned each live call; add only its timing, no URL or headers.
-    private class CallTiming(val startedAt: Long, var headersSeen: Boolean = false)
+    private class CallTiming(val startedAt: Long, var headersSeen: Boolean = false, var lastHeadersAt: Long? = null)
     private val activeCalls = mutableMapOf<Call, CallTiming>()
     private fun nowMs() = System.nanoTime() / 1_000_000L
     private var retired = false
@@ -94,21 +94,25 @@ internal class LivePlaybackRequests(
             override fun responseHeadersEnd(call: Call, response: Response) {
                 synchronized(lock) {
                     val timing = activeCalls[call] ?: return
+                    val now = nowMs()
+                    timing.lastHeadersAt = now
                     if (!timing.headersSeen) {
                         timing.headersSeen = true
-                        transferMeter?.responseHeaders(nowMs() - timing.startedAt)
+                        transferMeter?.responseHeaders(now - timing.startedAt)
                     }
                 }
             }
 
-            override fun callEnd(call: Call) = remove(call)
+            override fun callEnd(call: Call) = remove(call, true)
 
-            override fun callFailed(call: Call, ioe: IOException) = remove(call)
+            override fun callFailed(call: Call, ioe: IOException) = remove(call, false)
 
-            private fun remove(call: Call) {
+            private fun remove(call: Call, completed: Boolean) {
                 synchronized(lock) {
                     val timing = activeCalls.remove(call) ?: return
-                    if (!timing.headersSeen) transferMeter?.endedWithoutHeaders(nowMs() - timing.startedAt)
+                    val now = nowMs()
+                    if (!timing.headersSeen) transferMeter?.endedWithoutHeaders(now - timing.startedAt)
+                    else if (completed) timing.lastHeadersAt?.let { transferMeter?.afterHeadersCompleted(now - it) }
                 }
             }
         })

@@ -90,6 +90,20 @@ class ExoPlayerManager(context: Context) {
                             loadEventInfo.elapsedRealtimeMs, loadEventInfo.loadDurationMs)
                     }
                 }
+                override fun onLoadCanceled(eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+                    if (owns(eventTime) && mediaLoadData.dataType == C.DATA_TYPE_MANIFEST) {
+                        bufferAttempt?.hls?.manifestUnsuccessful(loadEventInfo.loadDurationMs, cancelled = true)
+                    }
+                }
+                override fun onLoadError(eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData,
+                    error: java.io.IOException, wasCanceled: Boolean) {
+                    if (owns(eventTime) && mediaLoadData.dataType == C.DATA_TYPE_MANIFEST) {
+                        // Error callbacks count failed loads even when Media3 decides to retry them.
+                        bufferAttempt?.hls?.manifestUnsuccessful(loadEventInfo.loadDurationMs, cancelled = false)
+                    }
+                }
                 override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
                     if (owns(eventTime) && !tracks.isEmpty) {
                         current.reached(PerformanceStage.LIVE_TRACKS_READY)

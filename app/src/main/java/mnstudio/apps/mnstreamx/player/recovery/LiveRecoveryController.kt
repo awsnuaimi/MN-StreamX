@@ -5,6 +5,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPhase
+import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent
+import mnstudio.apps.mnstreamx.domain.performance.LiveOutputProbe
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryState
 
 internal sealed interface PlaybackConnection {
@@ -20,7 +22,8 @@ internal class LiveRecoveryController(
     private val retry: () -> Unit,
     private val onTimeout: () -> Unit,
     private val canRetry: () -> Boolean,
-    private val nowMs: () -> Long
+    private val nowMs: () -> Long,
+    private val onPolicyEvent: (LiveRecoveryPolicyEvent) -> Unit = {}
 ) {
     private var active = false
     var playbackEstablished = false
@@ -35,6 +38,10 @@ internal class LiveRecoveryController(
     private var timer: Job? = null
     private var timerDeadlineMs = 0L
     private var stablePlayback: Job? = null
+    private val outputProbe = LiveOutputProbe()
+    private var suspectPending = false
+    private var stableElapsed = false
+    private var windowPriorityUsed = false
     var state = LiveRecoveryState()
         private set
     val hasPlayedOrRetried: Boolean get() = playbackEstablished || attempts > 0
@@ -49,6 +56,7 @@ internal class LiveRecoveryController(
         playbackEstablished = false
         cancelTimers()
         attempts = 0
+        windowPriorityUsed = false
         retryPending = false
         retryNotBeforeMs = 0
         pendingRetryAtMs = null
@@ -88,13 +96,23 @@ internal class LiveRecoveryController(
         }
     }
 
-    fun error(retryable: Boolean, retryAfterMs: Long = 0L) {
+    fun error(retryable: Boolean, retryAfterMs: Long = 0L, behindLiveWindow: Boolean = false) {
         if (!active) return
         cancelTimers()
         pendingRetryAtMs = null
         retryPending = retryable
         if (retryable) {
-            retryNotBeforeMs = nowMs() + retryAfterMs
+            val now = nowMs()
+            retryNotBeforeMs = maxOf(retryNotBeforeMs, now + retryAfterMs.coerceIn(0L, Long.MAX_VALUE - now))
+            // One expedited fresh-source attempt per recovery epoch. Never bypass a server cooldown,
+            // offline waiting, permissions, or the capped backoff on repeated failures.
+            if (behindLiveWindow && playbackEstablished && state.phase == LiveRecoveryPhase.NONE &&
+                !windowPriorityUsed && connection != PlaybackConnection.Offline && canRetry() &&
+                retryNotBeforeMs <= now) {
+                windowPriorityUsed = true
+                pendingRetryAtMs = now + NETWORK_RETRY_DELAY_MS
+                onPolicyEvent(LiveRecoveryPolicyEvent.WINDOW_PRIORITY)
+            }
             playbackPermissionChanged()
         } else {
             publish(LiveRecoveryPhase.FAILED)
@@ -114,8 +132,7 @@ internal class LiveRecoveryController(
 
         when (value) {
             PlaybackConnection.Offline -> {
-                stablePlayback?.cancel()
-                stablePlayback = null
+                resetStability()
                 if (state.isRecovering || timer != null) {
                     waitForNetwork()
                 }
@@ -158,10 +175,15 @@ internal class LiveRecoveryController(
         scheduleRetryAt(nowMs() + maxOf(OFFLINE_RETRY_DELAY_MS, retryBackoffMs()))
     }
 
-    fun awaitingPlayback() {
+    fun awaitingPlayback(outputSuspect: Boolean = false) {
         if (!active || !canRetry()) return
-        stablePlayback?.cancel()
-        stablePlayback = null
+        if (outputSuspect && playbackEstablished && state.phase == LiveRecoveryPhase.NONE) {
+            suspectPending = true
+            if (outputProbe.sample(nowMs(), false) == LiveOutputProbe.Observation.CONFIRMED) {
+                resetStability()
+            }
+        } else resetStability()
+        // Watchdog still starts at the FIRST missed sample; only the stability reset is filtered.
         when (state.phase) {
             LiveRecoveryPhase.NONE -> if (!waitIfOffline() && timer == null) {
                 val timeoutMs = when {
@@ -187,15 +209,40 @@ internal class LiveRecoveryController(
             connection = PlaybackConnection.Unknown
         }
         publish(LiveRecoveryPhase.NONE)
-        if (attempts > 0 && stablePlayback == null && connection != PlaybackConnection.Offline) {
+        suspectPending = false
+        outputProbe.reset()
+        if (stableElapsed) {
+            completeStability()
+        } else if (attempts > 0 && stablePlayback == null && connection != PlaybackConnection.Offline) {
             stablePlayback = scope.launch {
                 delay(STABLE_PLAYBACK_MS)
                 stablePlayback = null
-                attempts = 0
-                retryNotBeforeMs = 0
-                publish(LiveRecoveryPhase.NONE)
+                if (!active || !canRetry() || connection == PlaybackConnection.Offline ||
+                    state.phase != LiveRecoveryPhase.NONE) {
+                    resetStability()
+                } else if (suspectPending) {
+                    // Do not reset the retry count until actual progress returns.
+                    stableElapsed = true
+                } else completeStability()
             }
         }
+    }
+
+    private fun completeStability() {
+        stableElapsed = false
+        attempts = 0
+        retryNotBeforeMs = 0
+        windowPriorityUsed = false
+        onPolicyEvent(LiveRecoveryPolicyEvent.STABLE_RESET)
+        publish(LiveRecoveryPhase.NONE)
+    }
+
+    fun resetStability() {
+        stablePlayback?.cancel()
+        stablePlayback = null
+        stableElapsed = false
+        suspectPending = false
+        outputProbe.reset()
     }
 
     private fun schedule(expedited: Boolean) {
@@ -260,8 +307,7 @@ internal class LiveRecoveryController(
 
     private fun cancelTimers() {
         cancelTimer()
-        stablePlayback?.cancel()
-        stablePlayback = null
+        resetStability()
     }
 
     private fun publish(

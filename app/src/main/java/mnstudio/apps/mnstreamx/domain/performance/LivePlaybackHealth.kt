@@ -190,6 +190,10 @@ internal class LivePlaybackHealthSession(
         }
     }
 
+    @Synchronized fun recoveryPolicy(event: mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent) {
+        if (endedAt == null) streamDetail.policy(event)
+    }
+
     @Synchronized fun recoveryChanged(phase: LiveRecoveryPhase) {
         if (endedAt != null) return
         streamDetail.phase(phase)

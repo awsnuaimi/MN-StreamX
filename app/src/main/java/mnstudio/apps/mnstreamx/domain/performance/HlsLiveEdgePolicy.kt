@@ -62,7 +62,13 @@ data class HlsLiveEdgeDetail(
     val mediaLoads: Int = 0, val mediaMaxMs: Long = 0,
     val mediaIntervalMaxMs: Long = 0, val mediaIdleMaxMs: Long = 0,
     val bufferingSamples: Int = 0, val bufferingSinceMediaMaxMs: Long? = null,
-    val bufferingOffsetMinMs: Long? = null
+    val bufferingOffsetMinMs: Long? = null,
+    val windowDistanceSamples: Int = 0, val windowDistanceMinMs: Long? = null,
+    val windowDistanceLastMs: Long? = null, val windowDistanceMaxMs: Long? = null,
+    val bufferingWindowDistanceMinMs: Long? = null,
+    val decisionEvaluations: Int = 0, val decisionDeferred: Int = 0,
+    val manifestErrors: Int = 0, val manifestCancelled: Int = 0,
+    val manifestUnsuccessfulMaxMs: Long = 0
 )
 
 internal class HlsLiveEdgeTelemetry {
@@ -73,6 +79,7 @@ internal class HlsLiveEdgeTelemetry {
     private var lastAdvanceAt: Long? = null
     private var lastMediaEnd: Long? = null
     private var decided = false
+    private var firstDecisionAt: Long? = null
     private var closed = false
 
     @Synchronized fun timeline(window: HlsWindowSample, nowMs: Long) {
@@ -97,14 +104,48 @@ internal class HlsLiveEdgeTelemetry {
 
     @Synchronized fun needsDecision() = !closed && !decided
 
-    /** Consume the one startup decision, including skips. Never retry a seek on a refresh. */
+    /** Re-evaluate only transient window limitations during startup. At most one seek request. */
     @Synchronized fun decide(profile: LiveBufferProfile, window: HlsWindowSample, positionMs: Long,
-        starting: Boolean): HlsEdgePlan? {
+        starting: Boolean, nowMs: Long = 0L): HlsEdgePlan? {
         if (closed || decided) return null
-        decided = true
+        val first = firstDecisionAt ?: nowMs.also { firstDecisionAt = it }
+        // Never delay actual playback waiting for the playlist to grow.
+        val withinBudget = nowMs - first in 0..12_000L && detail.decisionEvaluations < 3
+        if (!withinBudget) { decided = true; return null }
         return HlsLiveEdgePolicy.plan(profile, window, positionMs, starting).also { plan ->
-            detail = detail.copy(reason = plan.reason, extraMs = plan.extraMs, seekPositionMs = plan.positionMs)
+            val evaluations = inc(detail.decisionEvaluations)
+            val defer = starting && window.live && window.dynamic && evaluations < 3 &&
+                nowMs - first < 12_000L && (plan.reason == HlsEdgeReason.UNSAFE_WINDOW ||
+                    plan.reason == HlsEdgeReason.NO_HEADROOM)
+            decided = !defer
+            detail = detail.copy(reason = plan.reason, extraMs = plan.extraMs, seekPositionMs = plan.positionMs,
+                decisionEvaluations = evaluations, decisionDeferred = if (defer) inc(detail.decisionDeferred) else detail.decisionDeferred)
         }
+    }
+
+    @Synchronized fun finishStartup() { decided = true }
+
+    private fun distance(durationMs: Long, positionMs: Long): Long? {
+        if (!detail.confirmed || !detail.live) return null
+        val duration = valid(durationMs) ?: return null
+        if (duration == 0L || positionMs !in 0L..duration) return null
+        return duration - positionMs
+    }
+
+    /** Relative media-window distance, not absolute broadcast latency. */
+    @Synchronized fun windowDistance(durationMs: Long, positionMs: Long) {
+        if (closed) return
+        val value = distance(durationMs, positionMs) ?: return
+        detail = detail.copy(windowDistanceSamples = inc(detail.windowDistanceSamples),
+            windowDistanceLastMs = value, windowDistanceMinMs = minOf(detail.windowDistanceMinMs ?: value, value),
+            windowDistanceMaxMs = maxOf(detail.windowDistanceMaxMs ?: value, value))
+    }
+
+    @Synchronized fun manifestUnsuccessful(durationMs: Long, cancelled: Boolean) {
+        if (closed || durationMs !in 0..MAX_MS) return
+        detail = detail.copy(manifestErrors = if (cancelled) detail.manifestErrors else inc(detail.manifestErrors),
+            manifestCancelled = if (cancelled) inc(detail.manifestCancelled) else detail.manifestCancelled,
+            manifestUnsuccessfulMaxMs = maxOf(detail.manifestUnsuccessfulMaxMs, durationMs))
     }
 
     @Synchronized fun seekRejected() {
@@ -138,11 +179,13 @@ internal class HlsLiveEdgeTelemetry {
             mediaIntervalMaxMs = maxOf(detail.mediaIntervalMaxMs, interval), mediaIdleMaxMs = maxOf(detail.mediaIdleMaxMs, idle))
     }
 
-    @Synchronized fun bufferingOnset(nowMs: Long, offsetMs: Long) {
+    @Synchronized fun bufferingOnset(nowMs: Long, offsetMs: Long, durationMs: Long = -1L, positionMs: Long = -1L) {
         if (closed || !detail.confirmed) return
         val elapsed = lastMediaEnd?.takeIf { it <= nowMs }?.let { delta(it, nowMs) }
         val offset = valid(offsetMs)
-        detail = detail.copy(bufferingSamples = inc(detail.bufferingSamples),
+        val relative = distance(durationMs, positionMs)
+        detail = detail.copy(bufferingWindowDistanceMinMs = relative?.let { minOf(detail.bufferingWindowDistanceMinMs ?: it, it) } ?: detail.bufferingWindowDistanceMinMs,
+            bufferingSamples = inc(detail.bufferingSamples),
             bufferingSinceMediaMaxMs = elapsed?.let { maxOf(detail.bufferingSinceMediaMaxMs ?: it, it) }
                 ?: detail.bufferingSinceMediaMaxMs,
             bufferingOffsetMinMs = offset?.let { minOf(detail.bufferingOffsetMinMs ?: it, it) }

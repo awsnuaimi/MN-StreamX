@@ -541,4 +541,98 @@ class LiveRecoveryControllerTest {
         advanceTimeBy(100_000); runCurrent(); assertEquals(0, h.attempts)
         h.controller.close()
     }
+
+    @Test fun transientOutputMissesDoNotPreventStableBackoffReset() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.error(true); advanceTimeBy(1_000); runCurrent()
+        h.controller.playbackAdvanced()
+        advanceTimeBy(10_000); runCurrent()
+        h.controller.awaitingPlayback(outputSuspect = true)
+        advanceTimeBy(1_000); runCurrent(); h.controller.playbackAdvanced()
+        advanceTimeBy(4_000); runCurrent()
+        assertEquals(0, h.controller.state.attempt)
+        h.controller.error(true); advanceTimeBy(1_000); runCurrent()
+        assertEquals(2, h.attempts)
+        assertEquals(1, h.controller.state.attempt)
+        h.controller.close()
+    }
+
+    @Test fun stabilityDeadlineDuringSuspectWaitsForProofOfProgress() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.error(true); advanceTimeBy(1_000); runCurrent()
+        h.controller.playbackAdvanced()
+        advanceTimeBy(14_500); runCurrent()
+        h.controller.awaitingPlayback(outputSuspect = true)
+        advanceTimeBy(500); runCurrent()
+        assertEquals(1, h.controller.state.attempt)
+        h.controller.playbackAdvanced()
+        assertEquals(0, h.controller.state.attempt)
+        h.controller.close()
+    }
+
+    @Test fun confirmedOutputStallInvalidatesStableTimeButKeepsOriginalWatchdog() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.error(true); advanceTimeBy(1_000); runCurrent()
+        h.controller.playbackAdvanced()
+        advanceTimeBy(14_000); runCurrent()
+        h.controller.awaitingPlayback(outputSuspect = true)
+        repeat(2) {
+            advanceTimeBy(1_000); runCurrent()
+            h.controller.awaitingPlayback(outputSuspect = true)
+        }
+        assertEquals(1, h.controller.state.attempt)
+        advanceTimeBy(12_999); runCurrent(); assertEquals(0, h.timeouts)
+        advanceTimeBy(1); runCurrent(); assertEquals(1, h.timeouts)
+        assertEquals(2, h.controller.state.attempt)
+        h.controller.close()
+    }
+
+    @Test fun confirmedBufferingRestartsStabilityClockImmediately() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.error(true); advanceTimeBy(1_000); runCurrent()
+        h.controller.playbackAdvanced()
+        advanceTimeBy(14_000); runCurrent()
+        h.controller.awaitingPlayback()
+        advanceTimeBy(1_000); runCurrent(); h.controller.playbackAdvanced()
+        advanceTimeBy(14_999); runCurrent(); assertEquals(1, h.controller.state.attempt)
+        advanceTimeBy(1); runCurrent(); assertEquals(0, h.controller.state.attempt)
+        h.controller.close()
+    }
+
+    @Test fun behindWindowGetsOneFastFreshAttemptThenUsesNormalBackoff() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.error(true); advanceTimeBy(1_000); runCurrent(); h.controller.playbackAdvanced()
+        h.controller.error(true, behindLiveWindow = true)
+        advanceTimeBy(999); runCurrent(); assertEquals(1, h.attempts)
+        advanceTimeBy(1); runCurrent(); assertEquals(2, h.attempts)
+        h.controller.playbackAdvanced()
+        h.controller.error(true, behindLiveWindow = true)
+        advanceTimeBy(6_999); runCurrent(); assertEquals(2, h.attempts)
+        advanceTimeBy(1); runCurrent(); assertEquals(3, h.attempts)
+        h.controller.close()
+    }
+
+    @Test fun windowPriorityCannotBypassCooldownOrPermanentFailure() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.playbackAdvanced()
+        h.controller.error(true, retryAfterMs = 30_000)
+        h.controller.error(true, behindLiveWindow = true)
+        advanceTimeBy(29_999); runCurrent(); assertEquals(0, h.attempts)
+        advanceTimeBy(1); runCurrent(); assertEquals(1, h.attempts)
+        h.controller.error(false, behindLiveWindow = true)
+        advanceTimeBy(60_000); runCurrent(); assertEquals(1, h.attempts)
+        assertEquals(LiveRecoveryPhase.FAILED, h.controller.state.phase)
+        h.controller.close()
+    }
+
+    @Test fun windowPriorityCannotBypassOfflineOrPause() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.playbackAdvanced(); h.controller.networkChanged(PlaybackConnection.Offline)
+        h.controller.error(true, behindLiveWindow = true)
+        advanceTimeBy(14_999); runCurrent(); assertEquals(0, h.attempts)
+        h.allowed = false; h.controller.playbackPermissionChanged()
+        h.controller.networkChanged(wifi)
+        advanceTimeBy(30_000); runCurrent(); assertEquals(0, h.attempts)
+        h.controller.close()
+    }
 }

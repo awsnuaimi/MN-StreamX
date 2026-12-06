@@ -2,6 +2,7 @@ package mnstudio.apps.mnstreamx.domain.performance
 
 import java.net.URI
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPhase
+import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent
 
 /** URL hint only, not a verified container or protocol. Never retain the URL. */
 enum class LiveStreamFormatHint { UNKNOWN, TS, HLS, DASH;
@@ -25,7 +26,8 @@ enum class LiveStreamFormatHint { UNKNOWN, TS, HLS, DASH;
 data class LiveTransportDetail(
     val gapCount: Int = 0, val gapTotalMs: Long = 0, val gapMaxMs: Long = 0,
     val openGapMs: Long = 0, val headersCount: Int = 0, val headersMaxMs: Long = 0,
-    val noHeadersCount: Int = 0, val noHeadersMaxMs: Long = 0, val bodyActive: Boolean = false
+    val noHeadersCount: Int = 0, val noHeadersMaxMs: Long = 0, val bodyActive: Boolean = false,
+    val afterHeadersCount: Int = 0, val afterHeadersMaxMs: Long = 0
 )
 
 /** Called only under the transfer meter lock. Gaps are aggregate callback silence,
@@ -39,6 +41,8 @@ internal class LiveTransportDetailMeter {
     private var headersMax = 0L
     private var noHeaders = 0
     private var noHeadersMax = 0L
+    private var afterHeadersCount = 0
+    private var afterHeadersMaxMs = 0L
 
     fun bodyStarted(now: Long) { lastActivity = now }
     fun bodyBytes(now: Long) { finishGap(now); lastActivity = now }
@@ -58,9 +62,13 @@ internal class LiveTransportDetailMeter {
         noHeaders = increment(noHeaders)
         noHeadersMax = maxOf(noHeadersMax, elapsedMs.coerceIn(0L, LIVE_TELEMETRY_MAX_MS))
     }
+    fun afterHeadersCompleted(elapsedMs: Long) {
+        afterHeadersCount = increment(afterHeadersCount)
+        afterHeadersMaxMs = maxOf(afterHeadersMaxMs, elapsedMs.coerceIn(0L, LIVE_TELEMETRY_MAX_MS))
+    }
     fun snapshot(now: Long) = LiveTransportDetail(gaps, gapTotal, gapMax,
         lastActivity?.let { boundedElapsed(it, now) } ?: 0L,
-        headers, headersMax, noHeaders, noHeadersMax, lastActivity != null)
+        headers, headersMax, noHeaders, noHeadersMax, lastActivity != null, afterHeadersCount, afterHeadersMaxMs)
 }
 
 /** One immutable sample of the actual LoadControl decision; shared across threads. */
@@ -82,7 +90,8 @@ data class LiveStreamDetail(
     val onsetAtTarget: Int = 0, val onsetLoadStopped: Int = 0, val onsetUnknownAlloc: Int = 0,
     val lastRecoveryPhase: LiveRecoveryPhase = LiveRecoveryPhase.NONE,
     val scheduled: Int = 0, val connecting: Int = 0, val waitingNetwork: Int = 0, val failed: Int = 0,
-    val watchdogErrors: Int = 0, val networkTimeoutErrors: Int = 0, val nonRetryableErrors: Int = 0
+    val watchdogErrors: Int = 0, val networkTimeoutErrors: Int = 0, val nonRetryableErrors: Int = 0,
+    val stableResets: Int = 0, val windowPriorityRequests: Int = 0
 )
 
 /** Application-thread samples, no jobs, no per-sample history, no control decisions.
@@ -153,6 +162,11 @@ internal class LiveStreamTelemetry(private val startedAt: Long) {
             connecting = incrementIf(value.connecting, phase == LiveRecoveryPhase.CONNECTING),
             waitingNetwork = incrementIf(value.waitingNetwork, phase == LiveRecoveryPhase.WAITING_NETWORK),
             failed = incrementIf(value.failed, phase == LiveRecoveryPhase.FAILED))
+    }
+
+    fun policy(event: LiveRecoveryPolicyEvent) {
+        value = value.copy(stableResets = incrementIf(value.stableResets, event == LiveRecoveryPolicyEvent.STABLE_RESET),
+            windowPriorityRequests = incrementIf(value.windowPriorityRequests, event == LiveRecoveryPolicyEvent.WINDOW_PRIORITY))
     }
 
     fun error(error: LivePlaybackError?) {
