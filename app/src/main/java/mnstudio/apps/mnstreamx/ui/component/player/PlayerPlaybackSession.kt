@@ -33,6 +33,7 @@ import mnstudio.apps.mnstreamx.domain.performance.StabilityIdentity
 import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 import mnstudio.apps.mnstreamx.domain.performance.LiveStreamFormatHint
+import mnstudio.apps.mnstreamx.domain.performance.LiveReadStallPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -216,7 +217,8 @@ internal class PlayerPlaybackSession(
         var bufferAttempt: LiveBufferAttempt? = null
         val hls = measurement.newHlsAttempt()
         var startupSeekPending = false
-        measurement.setStreamFormat(LiveStreamFormatHint.from(selected.streamUrl))
+        val streamFormat = LiveStreamFormatHint.from(selected.streamUrl)
+        measurement.setStreamFormat(streamFormat)
         val startedAt = System.nanoTime()
         var firstFrameRecorded = false
         var firstProgressReported = false
@@ -242,13 +244,18 @@ internal class PlayerPlaybackSession(
                 val position = created.currentPosition
                 val playbackAllowed = created.canPlayLive()
                 val currentItem = created.currentMediaItem?.mediaId == mediaId
-                if (playbackAllowed && currentItem) {
+                val rawBufferMs = created.totalBufferedDuration
+                val buffering = created.playbackState == Player.STATE_BUFFERING
+                val loading = created.isLoading
+                val load = bufferAttempt?.loadingObservation()
+                val transport = if (playbackAllowed && currentItem) {
                     hls.offset(created.currentLiveOffset)
                     hls.windowDistance(created.duration, position)
-                    measurement.sampleStream(position, created.totalBufferedDuration, created.isPlaying,
-                        created.playbackState == Player.STATE_BUFFERING, created.isLoading,
-                        bufferAttempt?.loadingObservation())
-                } else measurement.resetStreamSample()
+                    measurement.sampleStream(position, rawBufferMs, created.isPlaying, buffering, loading, load)
+                } else {
+                    measurement.resetStreamSample()
+                    null
+                }
                 if (playbackAllowed && currentItem && firstProgressReported) {
                     measurement.sampleBuffer(created.totalBufferedDuration, selectedBitrateKbps(created.currentTracks))
                 }
@@ -261,7 +268,13 @@ internal class PlayerPlaybackSession(
                     } else {
                         measurement.resetOutputProbe()
                     }
-                    if (playbackAllowed) recovery.awaitingPlayback()
+                    if (playbackAllowed) {
+                        recovery.awaitingPlayback()
+                        if (currentItem && !created.isPlaying && firstProgressReported) {
+                            recovery.considerReadStall(LiveReadStallPolicy.qualifies(streamFormat, buffering,
+                                loading, rawBufferMs, System.nanoTime() / 1_000_000L, load, transport))
+                        }
+                    }
                     continue
                 }
 

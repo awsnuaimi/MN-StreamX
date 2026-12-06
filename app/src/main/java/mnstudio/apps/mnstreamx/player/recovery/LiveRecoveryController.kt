@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPhase
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent
 import mnstudio.apps.mnstreamx.domain.performance.LiveOutputProbe
+import mnstudio.apps.mnstreamx.domain.performance.LiveReadStallPolicy
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryState
 
 internal sealed interface PlaybackConnection {
@@ -37,6 +38,7 @@ internal class LiveRecoveryController(
     private var expediteNextRetry = false
     private var timer: Job? = null
     private var timerDeadlineMs = 0L
+    private var establishedStallSinceMs: Long? = null
     private var stablePlayback: Job? = null
     private val outputProbe = LiveOutputProbe()
     private var suspectPending = false
@@ -192,10 +194,25 @@ internal class LiveRecoveryController(
                     else -> STALL_TIMEOUT_MS
                 }
                 watchForProgress(timeoutMs)
+                if (timeoutMs == ESTABLISHED_STALL_TIMEOUT_MS) establishedStallSinceMs = nowMs()
             }
             LiveRecoveryPhase.CONNECTING -> if (timer == null) watchForProgress(CONNECT_TIMEOUT_MS)
             else -> Unit
         }
+    }
+
+    /** Optional shortening ONLY of the established-playback watchdog, not the retry timer.
+     * Never touches startup, offline wait, CONNECTING, network handover, or server cooldown. */
+    fun considerReadStall(qualified: Boolean) {
+        if (!qualified || !active || !canRetry() || !playbackEstablished ||
+            state.phase != LiveRecoveryPhase.NONE || timer == null || retryPending ||
+            (connection as? PlaybackConnection.Online)?.validated != true) return
+        val now = nowMs()
+        val since = establishedStallSinceMs ?: return
+        if (now < retryNotBeforeMs || now - since < LiveReadStallPolicy.MIN_STALL_MS ||
+            timerDeadlineMs <= now + 1L) return
+        watchForProgress(1L)
+        onPolicyEvent(LiveRecoveryPolicyEvent.READ_STALL_WATCHDOG)
     }
 
     /** Only playback progress can complete an attempt. Media3 can report READY before playback. */
@@ -303,6 +320,7 @@ internal class LiveRecoveryController(
     private fun cancelTimer() {
         timer?.cancel()
         timer = null
+        establishedStallSinceMs = null
     }
 
     private fun cancelTimers() {

@@ -56,6 +56,32 @@ internal class LiveTransferMeter(private val nowMs: () -> Long) {
     private var bytes = 0L
     private var closed = false
     private val details = LiveTransportDetailMeter()
+    private var pendingReads = 0
+    private var singleReadSince: Long? = null
+    private var finishedReads = 0
+    private var slowReads = 0
+    private var readMaxMs = 0L
+
+    /** Each token is the start time of one DataSource.read invocation. No URL or payload is retained.
+     * Overlapping reads suppress the age until all have returned, so age cannot be attributed
+     * to the wrong reader. A retired attempt never receives new measurement state. */
+    @Synchronized fun readStarted(): Long {
+        if (closed) return -1L
+        val now = nowMs()
+        pendingReads++
+        singleReadSince = if (pendingReads == 1) now else null
+        return now
+    }
+
+    @Synchronized fun readFinished(start: Long) {
+        if (closed || start < 0L || pendingReads == 0) return
+        pendingReads--
+        singleReadSince = null
+        val duration = (nowMs() - start).coerceIn(0L, MAX_MS)
+        if (finishedReads < Int.MAX_VALUE) finishedReads++
+        if (duration >= 2_000L && slowReads < Int.MAX_VALUE) slowReads++
+        readMaxMs = maxOf(readMaxMs, duration)
+    }
 
     @Synchronized fun start() {
         if (closed) return
@@ -84,6 +110,8 @@ internal class LiveTransferMeter(private val nowMs: () -> Long) {
         if (active > 0) finishInterval()
         active = 0
         closed = true
+        pendingReads = 0
+        singleReadSince = null
     }
 
     @Synchronized fun snapshot(): Snapshot = Snapshot(bytes, (elapsed +
@@ -106,7 +134,12 @@ internal class LiveTransferMeter(private val nowMs: () -> Long) {
     @Synchronized fun endedWithoutHeaders(elapsedMs: Long) {
         if (!closed) details.endedWithoutHeaders(elapsedMs)
     }
-    @Synchronized fun detailSnapshot(): LiveTransportDetail = details.snapshot(nowMs())
+    @Synchronized fun detailSnapshot(): LiveTransportDetail {
+        val now = nowMs()
+        return details.snapshot(now).copy(pendingReads = pendingReads,
+            pendingReadMs = singleReadSince?.let { (now - it).coerceIn(0L, MAX_MS) } ?: 0L,
+            finishedReads = finishedReads, slowReads = slowReads, readMaxMs = readMaxMs)
+    }
 
     private companion object { const val MAX_MS = 604_800_000L }
 }

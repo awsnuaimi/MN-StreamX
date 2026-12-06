@@ -77,6 +77,10 @@ object DiagnosticReport {
                     "S4.3: window_distance مسافة داخل نافذة الوسائط وليست تأخر البث الحقيقي. after_headers لكل طلب HTTP مكتمل من آخر رؤوس حتى نهاية الطلب، لا يخص Playlist وحدها. window_priority طلب استعادة سريع محدود؛ لا يتجاوز رفض الوصول أو مهلة الخادم.",
                     "S4.3: window_distance is relative to the media window, not real live latency. after_headers is last response headers to successful HTTP call end, across all calls, not playlist-only. window_priority is a bounded expedited retry request; server cooldown/access rules still apply.",
                     "S4.3: window_distance ist Abstand im Medienfenster, keine echte Live-Latenz. after_headers: letzte Antwortheader bis erfolgreicher HTTP-Aufrufabschluss, alle Aufrufe, nicht nur Playlist. window_priority ist ein begrenzter schneller Neuversuch unter Beachtung der Serverwartezeit und Zugriffsregeln."))
+                appendLine(text.text(
+                    "S4.4: المدة فوق 120 ثانية مشكوك فيها؛ الأصل محفوظ، ولا تُصحّح طوابع الوسائط. read_wait يقيس استدعاء read لا الشبكة وحدها. الاستعادة المبكرة مشروطة بمخزن منخفض وطلب قراءة نشط وشبكة موثقة؛ بقية المهل ثابتة.",
+                    "S4.4: media durations over 120 s are suspect; raw values retained, timestamps not rewritten. Read waits measure read calls, not just network. Early recovery requires low buffer, pending read and validated network; other timeouts unchanged.",
+                    "S4.4: Medienzeiten über 120 s sind verdächtig; Rohwerte bleiben, Zeitstempel unverändert. Read-Wartezeit misst Leseaufrufe, nicht nur das Netz. Früher Watchdog nur bei niedrigem Puffer, offenem Leseaufruf und validiertem Netz; andere Fristen unverändert."))
                 if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
                     appendLine(text.text(
                         "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
@@ -114,7 +118,7 @@ object DiagnosticReport {
                         val profile = decision.effective
                         appendLine("  LIVE_BUFFER_PROFILE | prior_score=${decision.priorScore ?: "-"}" +
                             " | requested=${decision.requested} | initial=${decision.initial} | effective=$profile | reason=${decision.reason}" +
-                            " | downgraded=${decision.downgraded} | start_ms=${profile.startMs}" +
+                            " | downgraded=${decision.downgraded} | resource_blocker=${decision.resourceBlocker ?: "-"} | start_ms=${profile.startMs}" +
                             " | min_ms=${profile.minMs} | max_ms=${profile.maxMs}" +
                             " | resume_ms=${profile.resumeMs}/${profile.repeatMs}/${profile.frequentMs} | target_mib=24")
                     }
@@ -124,12 +128,17 @@ object DiagnosticReport {
                             appendLine("  LIVE_DATA_GAP | n=${t.gapCount} | total_ms=${t.gapTotalMs} | max_ms=${t.gapMaxMs} | open_ms=${t.openGapMs} | body_active=${t.bodyActive}")
                             appendLine("  LIVE_HTTP_HEADERS | n=${t.headersCount} | max_ms=${t.headersMaxMs} | no_headers=${t.noHeadersCount} | no_headers_max_ms=${t.noHeadersMaxMs} | after_headers_n=${t.afterHeadersCount} | after_headers_max_ms=${t.afterHeadersMaxMs}")
                         }
+                        appendLine("  LIVE_TIMELINE_INTEGRITY | suspect_n=${d.suspiciousBufferSamples} | raw_suspect_max_ms=${d.suspiciousBufferMaxMs ?: "-"} | plausible_n=${d.plausibleBufferSamples} | plausible_min_ms=${d.plausibleBufferMinMs ?: "-"} | plausible_max_ms=${d.plausibleBufferMaxMs ?: "-"} | load_suspect_n=${d.suspiciousLoadSamples} | load_suspect_max_ms=${d.suspiciousLoadMaxMs ?: "-"} | load_suspect_stopped=${d.suspiciousLoadStoppedSamples} | position_jumps=${d.positionJumpSamples} | position_jump_max_ms=${d.positionJumpMaxMs}")
+                        d.transport?.let { t ->
+                            appendLine("  LIVE_READ_DEMAND | finished_last=${t.finishedReads} | slow_last=${t.slowReads} | max_ms_last=${t.readMaxMs} | pending_last=${t.pendingReads} | pending_ms_last=${t.pendingReadMs} | idle_gap_samples=${d.idleBodyGapSamples} | pending_samples=${d.pendingReadSamples} | blocked_samples=${d.blockedReadSamples}")
+                        }
+                        appendLine("  LIVE_ERROR_CLASS | content=${d.contentErrors} | source_ended=${d.sourceEnds} | behind_window=${d.windowErrors}")
                         appendLine("  LIVE_ACTIVE_PLAY_TIME | samples=${d.samples} | observed_ms=${d.observedMs} | progress_ms=${d.progressMs} | last_sample_offset_ms=${d.lastSampleOffsetMs ?: "-"}")
                         appendLine("  LIVE_BUFFER_DRAIN | n=${d.drainSamples} | max_drop_ms=${d.maxDrainMs} | max_rate_ms_s=${d.maxDrainRateMsPerSec}")
                         appendLine("  LIVE_BUFFER_ALLOCATED | n=${d.allocationSamples} | last_bytes=${d.allocatedLastBytes ?: "-"} | peak_sample_bytes=${d.allocatedPeakBytes ?: "-"} | at_target_samples=${d.atTargetSamples}")
                         appendLine("  LIVE_LOADING_STATE | loading_samples=${d.loadingSamples} | buffering_samples=${d.bufferingSamples} | low_loading=${d.lowLoadingSamples} | low_idle=${d.lowIdleSamples} | load_requested=${d.loadRequestedSamples} | load_stopped_low=${d.loadStoppedLowSamples}")
                         appendLine("  LIVE_BUFFERING_CONTEXT | n=${d.bufferOnsets} | low=${d.onsetLowBuffer} | active_body=${d.onsetActiveBody} | body_gap=${d.onsetBodyGap} | loading=${d.onsetLoading} | unknown_loading=${d.onsetUnknownLoading} | at_target=${d.onsetAtTarget} | load_stopped=${d.onsetLoadStopped} | unknown_alloc=${d.onsetUnknownAlloc}")
-                        appendLine("  LIVE_RECOVERY_DECISION | last_phase=${d.lastRecoveryPhase} | scheduled=${d.scheduled} | connecting=${d.connecting} | waiting_network=${d.waitingNetwork} | failed=${d.failed} | watchdog=${d.watchdogErrors} | network_timeout=${d.networkTimeoutErrors} | nonretryable=${d.nonRetryableErrors} | stable_resets=${d.stableResets} | window_priority=${d.windowPriorityRequests}")
+                        appendLine("  LIVE_RECOVERY_DECISION | last_phase=${d.lastRecoveryPhase} | scheduled=${d.scheduled} | connecting=${d.connecting} | waiting_network=${d.waitingNetwork} | failed=${d.failed} | watchdog=${d.watchdogErrors} | network_timeout=${d.networkTimeoutErrors} | nonretryable=${d.nonRetryableErrors} | stable_resets=${d.stableResets} | window_priority=${d.windowPriorityRequests} | read_stall_early=${d.earlyWatchdogs}")
                     }
                     item.hlsDetail?.takeIf { it.confirmed || item.streamDetail?.format?.name == "HLS" }?.let { h ->
                         appendLine("  LIVE_HLS_TIMELINE | confirmed=${h.confirmed} | live=${h.live} | seekable=${h.seekable} | window_ms=${h.windowMs ?: "-"} | default_ms=${h.defaultPositionMs ?: "-"} | segment_target_ms=${h.targetSegmentMs ?: "-"} | segments=${h.segmentCount}")

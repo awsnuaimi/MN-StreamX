@@ -106,8 +106,11 @@ internal class LivePlaybackHealthSession(
     }
 
     @Synchronized fun sampleStream(positionMs: Long, bufferMs: Long, playing: Boolean,
-        buffering: Boolean, loading: Boolean, load: LiveLoadObservation?) {
-        if (endedAt == null) streamDetail.sample(nowMs(), positionMs, bufferMs, playing, buffering, loading, load)
+        buffering: Boolean, loading: Boolean, load: LiveLoadObservation?): LiveTransportDetail? {
+        if (endedAt != null) return null
+        val transport = stability.transportDetail()
+        streamDetail.sample(nowMs(), positionMs, bufferMs, playing, buffering, loading, load, transport)
+        return transport
     }
 
     @Synchronized fun resetStreamSample() { streamDetail.resetSample() }
@@ -298,7 +301,7 @@ internal class LivePlaybackHealthSession(
         if (!playbackConfirmed || interruption != null) return
         val current = Interruption(at, if (history != null) wallTimeMs() else 0L, trigger)
         interruption = current
-        evidence.begin(trigger, bufferMs)
+        evidence.begin(trigger, bufferMs?.takeIf(LiveTimelineIntegrity::plausible))
         if (interruptionCount < Int.MAX_VALUE) interruptionCount++
         saveInterruption(current, at, isStart = true)
     }

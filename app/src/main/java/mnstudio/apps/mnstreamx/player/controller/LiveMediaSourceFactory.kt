@@ -43,7 +43,21 @@ internal object LiveMediaSourceFactory {
         val http = OkHttpDataSource.Factory(requests.client)
             .setUserAgent(System.getProperty("http.agent") ?: Util.getUserAgent(context,"MN StreamX"))
         // The listener belongs to this media source, never to a mutable global current channel.
-        return DefaultDataSource.Factory(context,http).setTransferListener(object : TransferListener {
+        // Observe actual read invocations, not just silence between transfer callbacks.
+        // Delegation preserves open/close, transfer listeners, URI and response headers.
+        val observedHttp = DataSource.Factory {
+            val upstream = http.createDataSource()
+            val meter = requests.transferMeter
+            if (meter == null) upstream else object : DataSource by upstream {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (length <= 0) return upstream.read(buffer, offset, length)
+                    val start = meter.readStarted()
+                    return try { upstream.read(buffer, offset, length) }
+                    finally { meter.readFinished(start) }
+                }
+            }
+        }
+        return DefaultDataSource.Factory(context, observedHttp).setTransferListener(object : TransferListener {
             override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
             override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
                 if (isNetwork) {

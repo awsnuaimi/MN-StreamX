@@ -27,7 +27,9 @@ data class LiveTransportDetail(
     val gapCount: Int = 0, val gapTotalMs: Long = 0, val gapMaxMs: Long = 0,
     val openGapMs: Long = 0, val headersCount: Int = 0, val headersMaxMs: Long = 0,
     val noHeadersCount: Int = 0, val noHeadersMaxMs: Long = 0, val bodyActive: Boolean = false,
-    val afterHeadersCount: Int = 0, val afterHeadersMaxMs: Long = 0
+    val afterHeadersCount: Int = 0, val afterHeadersMaxMs: Long = 0,
+    val pendingReads: Int = 0, val pendingReadMs: Long = 0,
+    val finishedReads: Int = 0, val slowReads: Int = 0, val readMaxMs: Long = 0
 )
 
 /** Called only under the transfer meter lock. Gaps are aggregate callback silence,
@@ -72,7 +74,8 @@ internal class LiveTransportDetailMeter {
 }
 
 /** One immutable sample of the actual LoadControl decision; shared across threads. */
-internal data class LiveLoadObservation(val atMs: Long, val allocatedBytes: Int, val shouldLoad: Boolean)
+internal data class LiveLoadObservation(val atMs: Long, val allocatedBytes: Int, val shouldLoad: Boolean,
+    val bufferedMs: Long? = null)
 
 /** One selection's bounded telemetry. Transport fields belong to the last attempt only. */
 data class LiveStreamDetail(
@@ -91,31 +94,46 @@ data class LiveStreamDetail(
     val lastRecoveryPhase: LiveRecoveryPhase = LiveRecoveryPhase.NONE,
     val scheduled: Int = 0, val connecting: Int = 0, val waitingNetwork: Int = 0, val failed: Int = 0,
     val watchdogErrors: Int = 0, val networkTimeoutErrors: Int = 0, val nonRetryableErrors: Int = 0,
-    val stableResets: Int = 0, val windowPriorityRequests: Int = 0
+    val stableResets: Int = 0, val windowPriorityRequests: Int = 0,
+    val suspiciousBufferSamples: Int = 0, val suspiciousBufferMaxMs: Long? = null,
+    val plausibleBufferSamples: Int = 0, val plausibleBufferMinMs: Long? = null,
+    val plausibleBufferMaxMs: Long? = null, val suspiciousLoadSamples: Int = 0,
+    val suspiciousLoadStoppedSamples: Int = 0, val suspiciousLoadMaxMs: Long? = null,
+    val idleBodyGapSamples: Int = 0, val pendingReadSamples: Int = 0, val blockedReadSamples: Int = 0,
+    val earlyWatchdogs: Int = 0, val contentErrors: Int = 0, val sourceEnds: Int = 0,
+    val windowErrors: Int = 0, val positionJumpSamples: Int = 0, val positionJumpMaxMs: Long = 0
 )
 
 /** Application-thread samples, no jobs, no per-sample history, no control decisions.
  * Adjacent playing samples establish observed progress, independent of frame counter jitter. */
 internal class LiveStreamTelemetry(private val startedAt: Long) {
-    private data class Sample(val at: Long, val position: Long, val buffer: Long, val playing: Boolean)
+    private data class Sample(val at: Long, val position: Long, val buffer: Long?, val playing: Boolean)
     private var previous: Sample? = null
     private var value = LiveStreamDetail()
 
     fun format(hint: LiveStreamFormatHint) { value = value.copy(format = hint) }
     fun resetSample() { previous = null }
     fun sample(now: Long, position: Long, buffer: Long, playing: Boolean, buffering: Boolean,
-        loading: Boolean, load: LiveLoadObservation?) {
+        loading: Boolean, load: LiveLoadObservation?, transport: LiveTransportDetail? = null) {
         if (position < 0 || buffer < 0) { resetSample(); return }
         val prior = previous
         val dt = prior?.let { now - it.at } ?: 0L
         val contiguous = dt in 1..2_500L
         // Bound by elapsed time to exclude seeks and large discontinuities.
-        val progress = prior != null && contiguous && prior.playing && playing &&
-            position - prior.position in 1..(dt * 3)
-        val drop = if (progress && prior != null) (prior.buffer - buffer).coerceIn(0L, LIVE_TELEMETRY_MAX_MS) else 0L
-        val low = buffer < 2_000L
+        val adjacentPlaying = prior != null && contiguous && prior.playing && playing
+        val delta = prior?.let { position - it.position } ?: 0L
+        val progress = adjacentPlaying && delta in 1..(dt * 3)
+        // A position jump is a clue, not direct evidence about transport PTS/DTS.
+        val jump = adjacentPlaying && (delta < 0 || delta > dt * 3)
+        val plausible = buffer.takeIf(LiveTimelineIntegrity::plausible)
+        val priorBuffer = prior?.buffer
+        val drop = if (progress && priorBuffer != null && plausible != null)
+            (priorBuffer - plausible).coerceAtLeast(0L) else 0L
+        val low = plausible != null && plausible < 2_000L
         val allocation = load?.takeIf { now - it.atMs in 0..2_500L && it.allocatedBytes >= 0 }
         val bytes = allocation?.allocatedBytes
+        val suspiciousLoad = allocation?.bufferedMs?.takeIf(LiveTimelineIntegrity::suspicious)
+        val suspiciousBuffer = buffer.takeIf(LiveTimelineIntegrity::suspicious)
         value = value.copy(
             samples = increment(value.samples),
             observedMs = boundedTotal(value.observedMs, if (contiguous) dt else 0L),
@@ -133,9 +151,22 @@ internal class LiveStreamTelemetry(private val startedAt: Long) {
             allocatedPeakBytes = bytes?.let { maxOf(value.allocatedPeakBytes ?: it, it) } ?: value.allocatedPeakBytes,
             atTargetSamples = incrementIf(value.atTargetSamples, bytes != null && bytes >= 24 * 1024 * 1024),
             loadRequestedSamples = incrementIf(value.loadRequestedSamples, allocation?.shouldLoad == true),
-            loadStoppedLowSamples = incrementIf(value.loadStoppedLowSamples, low && allocation?.shouldLoad == false)
+            loadStoppedLowSamples = incrementIf(value.loadStoppedLowSamples, low && allocation?.shouldLoad == false),
+            positionJumpSamples = incrementIf(value.positionJumpSamples, jump),
+            positionJumpMaxMs = maxOf(value.positionJumpMaxMs, if (jump) kotlin.math.abs(delta) else 0L),
+            suspiciousBufferSamples = incrementIf(value.suspiciousBufferSamples, suspiciousBuffer != null),
+            suspiciousBufferMaxMs = suspiciousBuffer?.let { maxOf(value.suspiciousBufferMaxMs ?: it, it) } ?: value.suspiciousBufferMaxMs,
+            plausibleBufferSamples = incrementIf(value.plausibleBufferSamples, plausible != null),
+            plausibleBufferMinMs = plausible?.let { minOf(value.plausibleBufferMinMs ?: it, it) } ?: value.plausibleBufferMinMs,
+            plausibleBufferMaxMs = plausible?.let { maxOf(value.plausibleBufferMaxMs ?: it, it) } ?: value.plausibleBufferMaxMs,
+            suspiciousLoadSamples = incrementIf(value.suspiciousLoadSamples, suspiciousLoad != null),
+            suspiciousLoadStoppedSamples = incrementIf(value.suspiciousLoadStoppedSamples, suspiciousLoad != null && !allocation.shouldLoad),
+            suspiciousLoadMaxMs = suspiciousLoad?.let { maxOf(value.suspiciousLoadMaxMs ?: it, it) } ?: value.suspiciousLoadMaxMs,
+            idleBodyGapSamples = incrementIf(value.idleBodyGapSamples, transport?.bodyActive == true && transport.pendingReads == 0 && transport.openGapMs >= 2_000L),
+            pendingReadSamples = incrementIf(value.pendingReadSamples, transport != null && transport.pendingReads > 0),
+            blockedReadSamples = incrementIf(value.blockedReadSamples, transport != null && transport.pendingReadMs >= 2_000L)
         )
-        previous = Sample(now, position, buffer, playing)
+        previous = Sample(now, position, plausible, playing)
     }
 
     /** Capture the first accepted post-start buffering event, not a later poll. Retry preparation may lack measurements. */
@@ -166,7 +197,8 @@ internal class LiveStreamTelemetry(private val startedAt: Long) {
 
     fun policy(event: LiveRecoveryPolicyEvent) {
         value = value.copy(stableResets = incrementIf(value.stableResets, event == LiveRecoveryPolicyEvent.STABLE_RESET),
-            windowPriorityRequests = incrementIf(value.windowPriorityRequests, event == LiveRecoveryPolicyEvent.WINDOW_PRIORITY))
+            windowPriorityRequests = incrementIf(value.windowPriorityRequests, event == LiveRecoveryPolicyEvent.WINDOW_PRIORITY),
+            earlyWatchdogs = incrementIf(value.earlyWatchdogs, event == LiveRecoveryPolicyEvent.READ_STALL_WATCHDOG))
     }
 
     fun error(error: LivePlaybackError?) {
@@ -174,7 +206,10 @@ internal class LiveStreamTelemetry(private val startedAt: Long) {
         if (error == null) return
         value = value.copy(watchdogErrors = incrementIf(value.watchdogErrors, error.origin == LivePlaybackErrorOrigin.WATCHDOG),
             networkTimeoutErrors = incrementIf(value.networkTimeoutErrors, error.origin == LivePlaybackErrorOrigin.NETWORK_TIMEOUT),
-            nonRetryableErrors = incrementIf(value.nonRetryableErrors, !error.retryable))
+            nonRetryableErrors = incrementIf(value.nonRetryableErrors, !error.retryable),
+            contentErrors = incrementIf(value.contentErrors, error.origin == LivePlaybackErrorOrigin.PLAYER && error.httpStatus == null && error.code in 3001..3004),
+            sourceEnds = incrementIf(value.sourceEnds, error.origin == LivePlaybackErrorOrigin.SOURCE_ENDED),
+            windowErrors = incrementIf(value.windowErrors, error.origin == LivePlaybackErrorOrigin.PLAYER && error.httpStatus == null && error.code == 1002))
     }
     fun snapshot(transport: LiveTransportDetail?) = value.copy(transport = transport)
 }

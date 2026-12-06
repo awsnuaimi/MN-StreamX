@@ -13,14 +13,22 @@ enum class BufferDecisionReason {
     NO_RECORD, EXPIRED, CLOCK_ROLLBACK, INSUFFICIENT_EVIDENCE, INCONCLUSIVE_SCORE
 }
 
+enum class BufferResourceBlocker { UNAVAILABLE, SYSTEM_LOW, AVAILABLE_RAM, HEAP_HEADROOM }
+
 data class LiveBufferDecisionSnapshot(val priorScore: Int?, val requested: LiveBufferProfile,
     val effective: LiveBufferProfile, val reason: BufferDecisionReason, val downgraded: Boolean,
-    val initial: LiveBufferProfile = effective)
+    val initial: LiveBufferProfile = effective, val resourceBlocker: BufferResourceBlocker? = null)
 
 internal data class BufferResources(val availableBytes: Long, val lowThresholdBytes: Long,
     val lowMemory: Boolean, val heapHeadroomBytes: Long) {
-    fun allowsAdaptive(): Boolean = !lowMemory && availableBytes >= maxOf(384 * MIB,
-        lowThresholdBytes.coerceIn(0L, Long.MAX_VALUE - 128 * MIB) + 128 * MIB) && heapHeadroomBytes >= 32 * MIB
+    fun blocker(): BufferResourceBlocker? = when {
+        lowMemory -> BufferResourceBlocker.SYSTEM_LOW
+        availableBytes < maxOf(384 * MIB,
+            lowThresholdBytes.coerceIn(0L, Long.MAX_VALUE - 128 * MIB) + 128 * MIB) -> BufferResourceBlocker.AVAILABLE_RAM
+        heapHeadroomBytes < 32 * MIB -> BufferResourceBlocker.HEAP_HEADROOM
+        else -> null
+    }
+    fun allowsAdaptive(): Boolean = blocker() == null
     companion object { const val MIB = 1024L * 1024 }
 }
 
@@ -34,7 +42,8 @@ internal class AdaptiveBufferDecision private constructor(initial: LiveBufferDec
         val current = value
         if (current.effective != LiveBufferProfile.NORMAL && resources?.allowsAdaptive() != true) {
             value = current.copy(effective = LiveBufferProfile.NORMAL,
-                reason = BufferDecisionReason.RESOURCE_GUARD, downgraded = true)
+                reason = BufferDecisionReason.RESOURCE_GUARD, downgraded = true,
+                resourceBlocker = if (resources == null) BufferResourceBlocker.UNAVAILABLE else resources.blocker())
         }
     }
 
@@ -63,7 +72,8 @@ internal class AdaptiveBufferDecision private constructor(initial: LiveBufferDec
             val blocked = chosen != LiveBufferProfile.NORMAL && resources?.allowsAdaptive() != true
             val initial = if (blocked) LiveBufferProfile.NORMAL else chosen
             return AdaptiveBufferDecision(LiveBufferDecisionSnapshot(learned?.score?.takeIf { identified }, chosen,
-                initial, if (blocked) BufferDecisionReason.RESOURCE_GUARD else reason, blocked))
+                initial, if (blocked) BufferDecisionReason.RESOURCE_GUARD else reason, blocked,
+                resourceBlocker = if (!blocked) null else if (resources == null) BufferResourceBlocker.UNAVAILABLE else resources.blocker()))
         }
     }
 }

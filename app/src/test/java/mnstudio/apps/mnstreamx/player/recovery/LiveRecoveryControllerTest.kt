@@ -635,4 +635,60 @@ class LiveRecoveryControllerTest {
         advanceTimeBy(30_000); runCurrent(); assertEquals(0, h.attempts)
         h.controller.close()
     }
+
+    @Test fun qualifiedReadStallShortensOnlyEstablishedWatchdog() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(9_999); runCurrent(); h.controller.considerReadStall(true)
+        assertEquals(0, h.timeouts)
+        advanceTimeBy(1); runCurrent(); h.controller.considerReadStall(true)
+        advanceTimeBy(1); runCurrent(); assertEquals(1, h.timeouts)
+        assertEquals(LiveRecoveryPhase.SCHEDULED, h.controller.state.phase)
+        advanceTimeBy(1_000); runCurrent(); assertEquals(1, h.attempts)
+        h.controller.close()
+    }
+
+    @Test fun readStallCandidateCannotAccelerateWithoutValidatedNetworkOrQualifiedEvidence() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(PlaybackConnection.Online(1L, false))
+        h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(10_000); runCurrent(); h.controller.considerReadStall(true)
+        advanceTimeBy(1_000); runCurrent(); assertEquals(0, h.timeouts)
+        h.controller.considerReadStall(false)
+        advanceTimeBy(4_000); runCurrent(); assertEquals(1, h.timeouts)
+        h.controller.close()
+    }
+
+    @Test fun progressCancelsShortenedWatchdog() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(10_000); runCurrent(); h.controller.considerReadStall(true)
+        h.controller.playbackAdvanced()
+        advanceTimeBy(20_000); runCurrent(); assertEquals(0, h.timeouts)
+        h.controller.close()
+    }
+
+    @Test fun readStallDoesNotBypassStartupOrServerCooldown() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(wifi); h.controller.awaitingPlayback()
+        advanceTimeBy(10_000); runCurrent(); h.controller.considerReadStall(true)
+        advanceTimeBy(5_000); runCurrent(); assertEquals(0, h.timeouts)
+        h.controller.playbackAdvanced(); h.controller.error(true, retryAfterMs = 30_000)
+        advanceTimeBy(10_000); runCurrent(); h.controller.considerReadStall(true)
+        advanceTimeBy(19_999); runCurrent(); assertEquals(0, h.attempts)
+        advanceTimeBy(1); runCurrent(); assertEquals(1, h.attempts)
+        h.controller.close()
+    }
+
+    @Test fun readStallDoesNotOverrideOfflineWaitOrPermission() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(10_000); runCurrent()
+        h.controller.networkChanged(PlaybackConnection.Offline); h.controller.considerReadStall(true)
+        assertEquals(LiveRecoveryPhase.WAITING_NETWORK, h.controller.state.phase)
+        h.allowed = false; h.controller.playbackPermissionChanged()
+        h.controller.considerReadStall(true)
+        advanceTimeBy(40_000); runCurrent(); assertEquals(0, h.timeouts); assertEquals(0, h.attempts)
+        h.controller.close()
+    }
 }

@@ -198,7 +198,7 @@ class LiveStreamTelemetryTest {
                 val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, emptyList(), events, lang)
                 for (marker in listOf("LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
                     "LIVE_BUFFER_DRAIN", "LIVE_BUFFER_ALLOCATED", "LIVE_LOADING_STATE", "LIVE_BUFFERING_CONTEXT", "LIVE_RECOVERY_DECISION", "LIVE_BUFFER_PROFILE",
-                    "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_WINDOW_DISTANCE", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT")) {
+                    "LIVE_TIMELINE_INTEGRITY", "LIVE_READ_DEMAND", "LIVE_ERROR_CLASS", "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_WINDOW_DISTANCE", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT")) {
                     assertEquals(8, Regex("$marker [|]").findAll(report).count())
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())

@@ -13,6 +13,7 @@ import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
 import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferLoading
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 import mnstudio.apps.mnstreamx.domain.performance.LiveLoadObservation
+import mnstudio.apps.mnstreamx.domain.performance.LiveTimelineIntegrity
 import mnstudio.apps.mnstreamx.domain.performance.HlsLiveEdgeTelemetry
 
 /** The selection key is shared only by media items created for the same channel selection. */
@@ -23,11 +24,14 @@ internal class LiveBufferAttempt(val selection: Any, val afterInterruption: Bool
     @Volatile private var observation: LiveLoadObservation? = null
     fun loadingObservation() = observation
     // Same monotonic clock as LivePlaybackHealthRecorder, not wall time.
-    fun recordLoading(allocatedBytes: Int, shouldLoad: Boolean) {
+    fun recordLoading(allocatedBytes: Int, shouldLoad: Boolean, bufferedUs: Long) {
         val now = System.nanoTime() / 1_000_000L
         val prior = observation
-        if (prior == null || prior.shouldLoad != shouldLoad || now - prior.atMs >= 1_000L) {
-            observation = LiveLoadObservation(now, allocatedBytes, shouldLoad)
+        val bufferedMs = if (bufferedUs >= 0L) bufferedUs / 1_000L else null
+        val suspicious = bufferedMs?.let(LiveTimelineIntegrity::suspicious) == true
+        val priorSuspicious = prior?.bufferedMs?.let(LiveTimelineIntegrity::suspicious) == true
+        if (prior == null || prior.shouldLoad != shouldLoad || suspicious != priorSuspicious || now - prior.atMs >= 1_000L) {
+            observation = LiveLoadObservation(now, allocatedBytes, shouldLoad, bufferedMs)
         }
     }
 }
@@ -97,7 +101,7 @@ internal class LiveLoadControl(
                 profile, adaptiveLoading)
             adaptiveLoading
         }
-        attempt?.recordLoading(bytes, result)
+        attempt?.recordLoading(bytes, result, parameters.bufferedDurationUs)
         return result
     }
 

@@ -1,6 +1,6 @@
 package mnstudio.apps.mnstreamx.domain.model
 
-enum class LiveRecoveryPolicyEvent { STABLE_RESET, WINDOW_PRIORITY }
+enum class LiveRecoveryPolicyEvent { STABLE_RESET, WINDOW_PRIORITY, READ_STALL_WATCHDOG }
 
 enum class LiveRecoveryPhase { NONE, WAITING_NETWORK, SCHEDULED, CONNECTING, FAILED }
 
