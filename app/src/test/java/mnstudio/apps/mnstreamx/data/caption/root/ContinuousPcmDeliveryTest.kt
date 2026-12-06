@@ -43,7 +43,10 @@ class ContinuousPcmDeliveryTest {
                 ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { testScheduler.currentTime })
                     .run(input, ResidentSpeechVoice(recognizer) {}, ContinuousCaptionScheduler.Text { text, _ ->
                         phrases += text; delay(100); ContinuousCaptionScheduler.Translation.Accepted("مرحبا")
-                    }) { state -> if (state.cue != null && first == null) first = state.cue.producedAtMillis - began }
+                    }) { state ->
+                        val cue = state.cue
+                        if (cue != null && first == null) first = cue.producedAtMillis - began
+                    }
             }
             runCurrent()
             repeat(4) { index ->
