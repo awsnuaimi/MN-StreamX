@@ -113,6 +113,7 @@ internal class LivePlaybackRequests(
                     val now = nowMs()
                     if (!timing.headersSeen) transferMeter?.endedWithoutHeaders(now - timing.startedAt)
                     else if (completed) timing.lastHeadersAt?.let { transferMeter?.afterHeadersCompleted(now - it) }
+                    Unit
                 }
             }
         })
