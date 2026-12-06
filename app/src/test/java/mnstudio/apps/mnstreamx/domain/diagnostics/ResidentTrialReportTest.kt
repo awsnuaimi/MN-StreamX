@@ -51,4 +51,14 @@ class ResidentTrialReportTest {
         assertTrue(rows.any { it.contains("rss_kib=999999999999") })
         assertTrue(rows.all { it.length < 220 })
     }
+    @Test fun activationRefusalIsExportedEvenWhenNoInferenceAttemptWasEverRecorded() {
+        val activation = ResidentActivationSnapshot(ResidentActivationState.REFUSED,
+            ResidentActivationReason.BUDGETED_CONTROL_MISSING, 1796500000000, 137101)
+        val rows = ResidentTrialReport.lines(null, false, activation)
+        assertTrue(rows.contains("RESIDENT_ACTIVATION | state=REFUSED,reason=BUDGETED_CONTROL_MISSING"))
+        assertTrue(rows.contains("RESIDENT_LAST | state=NOT_RECORDED"))
+        val snapshot = diagnosticSnapshot().copy(residentActivation = activation)
+        val report = ResidentTrialReport.build(snapshot, DiagnosticSource.NONE, null, emptyList(), emptyList(), HomeLanguage.GERMAN)
+        assertTrue(report.contains("RESIDENT_ACTIVATION_BUILD | version_code=137101"))
+    }
 }

@@ -30,5 +30,6 @@ data class DiagnosticSnapshot(
     val liveHealth: List<mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthSummary> = emptyList(),
     val savedLiveInterruptions: List<mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHistoryEntry> = emptyList(),
     val residentCaption: mnstudio.apps.mnstreamx.domain.caption.ResidentTrialSnapshot? = null,
-    val residentTrialArmed: Boolean? = null
+    val residentTrialArmed: Boolean? = null,
+    val residentActivation: mnstudio.apps.mnstreamx.domain.caption.ResidentActivationSnapshot? = null
 )

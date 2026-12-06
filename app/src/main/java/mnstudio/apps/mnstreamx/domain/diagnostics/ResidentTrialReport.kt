@@ -1,6 +1,7 @@
 package mnstudio.apps.mnstreamx.domain.diagnostics
 
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialSnapshot
+import mnstudio.apps.mnstreamx.domain.caption.ResidentActivationSnapshot
 import java.time.Instant
 import mnstudio.apps.mnstreamx.domain.model.HomeLanguage
 
@@ -9,7 +10,7 @@ object ResidentTrialReport {
     /** Decorate the existing exporter instead of replacing its live-TV/S1 reporting implementation. */
     fun build(snapshot: DiagnosticSnapshot, source: DiagnosticSource, active: String?, checks: List<DiagnosticCheck>,
         events: List<DiagnosticEvent>, language: HomeLanguage): String {
-        if (snapshot.residentCaption == null && snapshot.residentTrialArmed == null)
+        if (snapshot.residentCaption == null && snapshot.residentTrialArmed == null && snapshot.residentActivation == null)
             return DiagnosticReport.build(snapshot, source, active, checks, events, language)
         val text = DiagnosticText(language)
         val extra = buildString {
@@ -19,7 +20,7 @@ object ResidentTrialReport {
             appendLine(text.text("قد تخص تشغيلاً سابقاً. هذه آخر حالة حُفظت؛ STARTING أو AUDIO لا يثبتان أن العملية لا تزال تعمل. pending يصف تفعيلًا لم يُستهلك فقط.",
                 "May belong to a previous process. This is the last saved state; STARTING or AUDIO does not prove a running process. pending means an unused activation only.",
                 "Kann aus einer früheren Sitzung stammen. Letzter gespeicherter Zustand; STARTING oder AUDIO beweist keinen laufenden Prozess. pending bezeichnet nur eine ungenutzte Aktivierung."))
-            lines(snapshot.residentCaption, snapshot.residentTrialArmed).forEach { appendLine(it) }
+            lines(snapshot.residentCaption, snapshot.residentTrialArmed, snapshot.residentActivation).forEach { appendLine(it) }
         }
         // Keep the existing 64 KiB cap and all current-session data. If needed, make room
         // by reducing only the oldest optional saved interruption rows, as the base exporter does.
@@ -31,8 +32,13 @@ object ResidentTrialReport {
             saved = saved.dropLast(1)
         }
     }
-    fun lines(record: ResidentTrialSnapshot?, armed: Boolean?): List<String> = buildList {
+    fun lines(record: ResidentTrialSnapshot?, armed: Boolean?, activation: ResidentActivationSnapshot? = null): List<String> = buildList {
         armed?.let { add("RESIDENT_ARMED | pending=$it") }
+        activation?.let {
+            add("RESIDENT_ACTIVATION | state=${it.state},reason=${it.reason}")
+            add("RESIDENT_ACTIVATION_BUILD | version_code=${it.buildCode.coerceIn(0, 9_999_999_999_999L)}")
+            add("RESIDENT_ACTIVATION_AT | at=${Instant.ofEpochMilli(it.atMs.coerceIn(0, 4_102_444_800_000L))}")
+        }
         if (record == null) { add("RESIDENT_LAST | state=NOT_RECORDED"); return@buildList }
         fun n(value: Long) = value.coerceIn(0, 999_999_999_999)
         add("RESIDENT_LAST | phase=${record.phase},stage=${record.stage},reason=${record.reason}")

@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
  * No grammar substitutions, transcript logging, speaker guesses or implicit preference changes. */
 class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner {
     private val root get() = context.noBackupFilesDir.resolve("root-caption-lab")
-    private val gate get() = ResidentLiveGate(root)
+    private val gate get() = ResidentLiveGate(root, BuildConfig.VERSION_CODE.toLong())
     override fun enabled(settings: CaptionSettings) = gate.enabled(settings)
 
     override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) {

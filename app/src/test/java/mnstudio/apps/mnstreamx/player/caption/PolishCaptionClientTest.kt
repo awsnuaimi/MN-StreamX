@@ -29,6 +29,11 @@ class PolishCaptionClientTest {
     private val dispatcher = StandardTestDispatcher()
     private val settings = CaptionSettings(mode = CaptionMode.GENERATED, source = "pl",
         translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)
+    private fun memoryDevice(allowed: () -> Boolean) = object : CaptionDevice {
+        override fun canRun(target: String) = allowed()
+        override fun assess(target: String) = CaptionResourceCheck(allowed(),
+            availableMb = if (allowed()) 600 else 100, requiredMb = 280, stage = CaptionStage.SPEECH)
+    }
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { Dispatchers.resetMain() }
 
@@ -220,7 +225,7 @@ class PolishCaptionClientTest {
         val context = Binding()
         val input = Input()
         var enoughMemory = true
-        val client = PolishCaptionClient(context, CaptionDevice { enoughMemory })
+        val client = PolishCaptionClient(context, memoryDevice { enoughMemory })
         var state = CaptionPipelineState()
         client.arm()
         val job = launch { client.run(input, settings) { state = it } }
@@ -283,7 +288,8 @@ class PolishCaptionClientTest {
     }
 
     private fun pressure() = CaptionPipelineState(CaptionProgress(CaptionStatus.MEMORY_PRESSURE,
-        memoryOrigin = CaptionMemoryOrigin.TRIM, systemLowMemory = true, trimLevel = 15))
+        memoryOrigin = CaptionMemoryOrigin.TRIM, systemLowMemory = true, trimLevel = 15,
+        availableMb = 40, requiredMb = 72, stage = CaptionStage.SPEECH))
 
     @Test fun artworkIsReleasedBeforeTheFirstMemoryAssessmentOnTheTelevision() = runTest(dispatcher) {
         val context = Binding()
@@ -312,7 +318,7 @@ class PolishCaptionClientTest {
         val context = Binding()
         val input = Input()
         var allowed = false
-        val client = PolishCaptionClient(context, CaptionDevice { allowed })
+        val client = PolishCaptionClient(context, memoryDevice { allowed })
         var state = CaptionPipelineState()
         client.arm()
         val job = launch { client.run(input, settings) { state = it } }
@@ -333,7 +339,7 @@ class PolishCaptionClientTest {
 
     @Test fun cancellationDuringAdmissionDoesNotOpenAServiceLater() = runTest(dispatcher) {
         val context = Binding()
-        val client = PolishCaptionClient(context, CaptionDevice { false })
+        val client = PolishCaptionClient(context, memoryDevice { false })
         client.arm()
         val job = launch { client.run(Input(), settings) {} }
         pump()
@@ -359,6 +365,25 @@ class PolishCaptionClientTest {
         assertEquals(200L, states.last().progress.availableMb)
         assertEquals(512L, states.last().progress.requiredMb)
         assertEquals(0, context.binds)
+    }
+
+    @Test fun textMemoryRefusalCannotRestartJustBecauseSpeechWouldFit() = runTest(dispatcher) {
+        val context = Binding()
+        val device = object : CaptionDevice {
+            override fun canRun(target: String) = true
+            override fun assess(target: String) = CaptionResourceCheck(true, availableMb = 333,
+                requiredMb = 280, stage = CaptionStage.SPEECH)
+        }
+        val client = PolishCaptionClient(context, device); client.arm()
+        var state = CaptionPipelineState()
+        val job = launch { client.run(Input(), settings) { state = it } }
+        pump(); context.connect(); pump()
+        context.finish(CaptionPipelineState(CaptionProgress(CaptionStatus.LOW_MEMORY,
+            availableMb = 333, requiredMb = 352, stage = CaptionStage.TRANSLATION,
+            memoryOrigin = CaptionMemoryOrigin.WORKING_SET)))
+        pump(); advanceTimeBy(30_001); pump(); job.join()
+        assertEquals(1, context.binds); assertEquals(352L, state.progress.requiredMb)
+        assertEquals(CaptionStatus.LOW_MEMORY, state.progress.status)
     }
 
     @Test fun rejectedBindingAndTimeoutHaveDifferentReasons() = runTest(dispatcher) {

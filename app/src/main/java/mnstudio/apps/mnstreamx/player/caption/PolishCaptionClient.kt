@@ -76,7 +76,8 @@ internal class PolishCaptionClient(
             val progress = CaptionMemoryPressure.progress(admission, CaptionMemoryOrigin.ADMISSION)
             CaptionMemoryPressure.record(progress, "wait")
             publish(CaptionPipelineState(progress.copy(status = CaptionStatus.WAITING_MEMORY)))
-            waitForMemory(progress)?.let { return CaptionPipelineState(it) }
+            val recovery = waitForMemory(progress)
+            if (!recovery.ready) return CaptionPipelineState(recovery.progress)
             publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
         }
 
@@ -87,29 +88,17 @@ internal class PolishCaptionClient(
             if (!CaptionMemoryPressure.canRecover(progress)) return result
             CaptionMemoryPressure.record(progress, "pause")
             publish(CaptionPipelineState(progress.copy(status = CaptionStatus.WAITING_MEMORY)))
-            waitForMemory(progress)?.let { return CaptionPipelineState(it) }
-            CaptionMemoryPressure.record(progress, "resume")
+            val recovery = waitForMemory(progress)
+            if (!recovery.ready) return CaptionPipelineState(recovery.progress)
+            CaptionMemoryPressure.record(recovery.progress, "resume")
             publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
             result = start()
         }
         return result
     }
 
-    private suspend fun waitForMemory(interruption: CaptionProgress): CaptionProgress? {
-        var consecutiveHealthy = 0
-        var lastRefusal = interruption
-        repeat(MEMORY_POLLS) {
-            delay(MEMORY_POLL_MILLIS)
-            val check = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
-            if (check.allowed) {
-                if (++consecutiveHealthy == 2) return null
-            } else {
-                consecutiveHealthy = 0
-                lastRefusal = CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.ADMISSION)
-            }
-        }
-        return lastRefusal
-    }
+    private suspend fun waitForMemory(interruption: CaptionProgress) =
+        CaptionMemoryRecovery(assess = { memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD) }).await(interruption)
 
     private fun describeExit(result: CaptionPipelineState, startedAt: Long, capture: CaptionNativeCrashFiles): CaptionPipelineState {
         val reason = result.progress.workerFailure
@@ -173,8 +162,6 @@ internal class PolishCaptionClient(
 
     private companion object {
         const val MAX_MEMORY_RESTARTS = 2
-        const val MEMORY_POLL_MILLIS = 3_000L
-        const val MEMORY_POLLS = 10
     }
 
     private inner class Link(

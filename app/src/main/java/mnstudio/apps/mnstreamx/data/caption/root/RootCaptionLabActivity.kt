@@ -13,6 +13,8 @@ import android.widget.TextView
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabPolicy
 import mnstudio.apps.mnstreamx.diagnostics.DiagnosticSharing
 import mnstudio.apps.mnstreamx.domain.caption.CaptionStorageCoordinator
+import mnstudio.apps.mnstreamx.domain.caption.ResidentActivationReason
+import mnstudio.apps.mnstreamx.BuildConfig
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -69,10 +71,12 @@ class RootCaptionLabActivity : Activity() {
                 text = label
                 setOnClickListener {
                     if (!busy) try {
-                        val gate = ResidentLiveGate(root)
+                        val gate = ResidentLiveGate(root, BuildConfig.VERSION_CODE.toLong())
                         if (enable) gate.enable() else gate.disable()
                         status.append(if (enable) "\nLive-Test aktiviert. Untertitel neu starten." else
                             "\nLive-Test deaktiviert. Untertitel neu starten.")
+                    } catch (e: ResidentActivationException) {
+                        status.append("\nLive-Test nicht aktiviert: ${activationHint(e.reason)}")
                     } catch (_: Exception) {
                         status.append("\nAktivierung nicht möglich: zuerst vorbereiten, Vergleich und Test 5 erfolgreich abschließen.")
                     }
@@ -88,6 +92,19 @@ class RootCaptionLabActivity : Activity() {
         if (report.baseFile.isFile) runCatching { readReport() }.getOrNull()?.let { old ->
             status.append("\nLetzter Versuch: ${old.optString("mode")} · ${old.optString("status")} · ${old.optString("stop_reason")}")
         }
+    }
+    private fun activationHint(reason: ResidentActivationReason): String = when (reason) {
+        ResidentActivationReason.RESIDENT_CONTROL_MISSING, ResidentActivationReason.RESIDENT_CONTROL_INVALID,
+        ResidentActivationReason.PARITY -> "Test 3 muss auf diesem Gerät erfolgreich sein."
+        ResidentActivationReason.BUDGETED_CONTROL_MISSING, ResidentActivationReason.BUDGETED_CONTROL_INVALID ->
+            "Test 5 muss auf diesem Gerät erfolgreich sein."
+        ResidentActivationReason.INPUT -> "Test 5 hat keine vollständige, lückenlose Audioverarbeitung bestätigt."
+        ResidentActivationReason.TRANSLATION -> "Test 5 hat nicht alle Übersetzungen erfolgreich abgeschlossen."
+        ResidentActivationReason.SPEED -> "Test 5 erfüllt das erforderliche Verarbeitungstempo nicht."
+        ResidentActivationReason.MEMORY -> "Test 5 hat das Speicherbudget überschritten."
+        ResidentActivationReason.SHARED_STORE -> "Gemeinsamen Gewichtsspeicher mit Test 1 vorbereiten."
+        ResidentActivationReason.IO -> "Aktivierung konnte nicht gespeichert werden."
+        ResidentActivationReason.NONE -> "Aktivierung erneut prüfen."
     }
     private fun save() {
         val value = data ?: return

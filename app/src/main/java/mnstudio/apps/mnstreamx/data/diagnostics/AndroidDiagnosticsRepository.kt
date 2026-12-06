@@ -14,6 +14,7 @@ import mnstudio.apps.mnstreamx.domain.performance.LivePlaybackHealthJournal
 import mnstudio.apps.mnstreamx.data.image.ImageDiagnostics
 import mnstudio.apps.mnstreamx.data.caption.root.ResidentLiveAttempt
 import mnstudio.apps.mnstreamx.data.caption.root.ResidentLiveGate
+import mnstudio.apps.mnstreamx.data.caption.root.ResidentActivationRecord
 
 internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepository {
     private val app = context.applicationContext
@@ -40,6 +41,7 @@ internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepos
         residentCaption = ResidentLiveAttempt.read(app.noBackupFilesDir.resolve("root-caption-lab")
             .resolve(ResidentLiveAttempt.FILE_NAME)),
         residentTrialArmed = ResidentLiveGate(app.noBackupFilesDir.resolve("root-caption-lab"))
-            .enabled(CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
+            .enabled(CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)),
+        residentActivation = ResidentActivationRecord.read(app.noBackupFilesDir.resolve("root-caption-lab"))
     )
 }

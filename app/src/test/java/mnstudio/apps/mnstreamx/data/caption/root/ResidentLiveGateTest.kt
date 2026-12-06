@@ -5,6 +5,8 @@ import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabPolicy
 import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
 import mnstudio.apps.mnstreamx.domain.model.CaptionLanguage
 import mnstudio.apps.mnstreamx.domain.model.TranslationBackend
+import mnstudio.apps.mnstreamx.domain.caption.ResidentActivationReason
+import mnstudio.apps.mnstreamx.domain.caption.ResidentActivationState
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -77,5 +79,47 @@ class ResidentLiveGateTest {
             addProperty("parity_with_serial", "different")
         }.toString())
         assertFalse(gate.ready())
+    }
+    @Test fun missingControlsRecordARefusalWithoutClaimingThatTheWorkerRan() {
+        val gate = ResidentLiveGate(folder.root, 137101)
+        val error = assertThrows(ResidentActivationException::class.java) { gate.enable() }
+        assertEquals(ResidentActivationReason.RESIDENT_CONTROL_MISSING, error.reason)
+        val saved = checkNotNull(ResidentActivationRecord.read(folder.root))
+        assertEquals(ResidentActivationState.REFUSED, saved.state)
+        assertEquals(error.reason, saved.reason); assertEquals(137101L, saved.buildCode)
+        assertFalse(gate.enabled(settings))
+        assertFalse(folder.root.resolve(ResidentLiveAttempt.FILE_NAME).exists())
+    }
+    @Test fun budgetedControlMustExistOnThisDeviceAndItsRefusalIsSpecific() {
+        val gate = prepare()
+        folder.root.resolve("continuous-budgeted.json").delete()
+        val error = assertThrows(ResidentActivationException::class.java) { gate.enable() }
+        assertEquals(ResidentActivationReason.BUDGETED_CONTROL_MISSING, error.reason)
+    }
+    @Test fun speedMemoryAndLostSpeechRemainIndependentRejections() {
+        val gate = prepare()
+        for ((key, value, reason) in listOf(
+            Triple("combined_rtf", 0.81, ResidentActivationReason.SPEED),
+            Triple("process_hwm_kib", 458753, ResidentActivationReason.MEMORY),
+            Triple("missing_pcm_us", 1, ResidentActivationReason.INPUT))) {
+            folder.root.resolve("continuous-budgeted.json").writeText(trial().apply { addProperty(key, value) }.toString())
+            assertEquals(reason, assertThrows(ResidentActivationException::class.java) { gate.enable() }.reason)
+        }
+    }
+    @Test fun enabledConsumedAndDisabledAreDistinctFromAnInferenceResult() {
+        val gate = prepare()
+        gate.enable()
+        assertEquals(ResidentActivationState.ENABLED, ResidentActivationRecord.read(folder.root)?.state)
+        gate.consume()
+        assertEquals(ResidentActivationState.CONSUMED, ResidentActivationRecord.read(folder.root)?.state)
+        gate.disable()
+        assertEquals(ResidentActivationState.DISABLED, ResidentActivationRecord.read(folder.root)?.state)
+    }
+    @Test fun refusedReactivationCannotLeaveAnOldFlagArmed() {
+        val gate = prepare(); gate.enable()
+        folder.root.resolve("continuous-budgeted.json").delete()
+        assertThrows(ResidentActivationException::class.java) { gate.enable() }
+        assertFalse(gate.enabled(settings))
+        assertEquals(ResidentActivationState.REFUSED, ResidentActivationRecord.read(folder.root)?.state)
     }
 }
