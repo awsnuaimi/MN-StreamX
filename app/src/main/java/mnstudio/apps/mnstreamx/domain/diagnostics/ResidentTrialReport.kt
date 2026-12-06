@@ -41,6 +41,8 @@ object ResidentTrialReport {
         add("RESIDENT_LAST_START | at=${Instant.ofEpochMilli(record.startedAtMs.coerceIn(0, 4_102_444_800_000L))}")
         add("RESIDENT_LAST_INPUT | consumed=${record.consumed},pcm=${record.pcm},audio_ms=${n(record.audioMs)}")
         add("RESIDENT_LAST_WORK | elapsed_ms=${n(record.elapsedMs)},attempts=${n(record.attempts)},accepted=${n(record.accepted)},rejected=${n(record.rejected)}")
+        add("RESIDENT_LAST_TIMING | speech_ms=${n(record.speechMs)},text_ms=${n(record.textMs)}")
+        add("RESIDENT_LAST_DEADLINE | kind=${record.deadlineKind},value=${n(record.deadlineValue)},limit=${n(record.deadlineLimit)}")
         add("RESIDENT_LAST_FLOW | queue_drop=${n(record.queueDrops)},reset=${n(record.resets)},missing_ms=${n(record.missingMs)}")
         add("RESIDENT_LAST_MEMORY | rss_kib=${n(record.rssKiB)},hwm_kib=${n(record.hwmKiB)},peak_pss_kib=${n(record.peakPssKiB)},guard=${record.refusal}")
         add("RESIDENT_LAST_AGE | start_max_ms=${n(record.startAgeMs)},end_max_ms=${n(record.endAgeMs)}")

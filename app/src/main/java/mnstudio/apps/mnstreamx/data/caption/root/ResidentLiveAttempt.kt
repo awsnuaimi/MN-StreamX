@@ -11,6 +11,8 @@ import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialRefusal
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialSnapshot
 import mnstudio.apps.mnstreamx.domain.caption.ResidentTrialStage
 import mnstudio.apps.mnstreamx.domain.caption.CaptionStopOrigin
+import mnstudio.apps.mnstreamx.domain.caption.CaptionDeadlineException
+import mnstudio.apps.mnstreamx.domain.caption.CaptionDeadlineKind
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -37,8 +39,14 @@ internal class ResidentLiveAttempt(private val file: File,
     @Synchronized fun metrics(metrics: ContinuousCaptionScheduler.Metrics) {
         value = value.copy(audioMs = metrics.audioMs, attempts = metrics.attempts, accepted = metrics.accepted,
             rejected = metrics.rejected, queueDrops = metrics.queueDrops, resets = metrics.resets,
-            missingMs = metrics.missingMs, startAgeMs = metrics.startAgeMs, endAgeMs = metrics.endAgeMs)
+            missingMs = metrics.missingMs, startAgeMs = metrics.startAgeMs, endAgeMs = metrics.endAgeMs,
+            speechMs = metrics.speechMs, textMs = metrics.textMs)
         save()
+    }
+    @Synchronized fun deadline(error: CaptionDeadlineException) {
+        value = value.copy(deadlineKind = error.kind, deadlineValue = error.elapsedMillis.coerceIn(0, MAX_NUMBER),
+            deadlineLimit = error.budgetMillis.coerceIn(0, MAX_NUMBER))
+        save(true)
     }
     @Synchronized fun memory(rss: Long, hwm: Long, pss: Long, refusal: String?) {
         val reason = refusal?.let {
@@ -64,7 +72,7 @@ internal class ResidentLiveAttempt(private val file: File,
             val parent = checkNotNull(file.parentFile)
             check(parent.isDirectory || parent.mkdirs())
             val json = JsonObject().apply {
-                addProperty("schema", 2); addProperty("revision", DirectLabPolicy.REVISION)
+                addProperty("schema", 3); addProperty("revision", DirectLabPolicy.REVISION)
                 add("record", Gson().toJsonTree(value))
             }
             pending.outputStream().use { output ->
@@ -83,11 +91,14 @@ internal class ResidentLiveAttempt(private val file: File,
             require(file.length() in 1..8192)
             val root = file.reader().use { JsonParser.parseReader(it).asJsonObject }
             val schema = root["schema"].asJsonPrimitive
-            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2") &&
+            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2", "3") &&
                 root["revision"].asString == DirectLabPolicy.REVISION)
             val row = root["record"].asJsonObject
-            val extraNumbers = if (schema.asInt == 2) setOf("buildCode") else emptySet()
-            val extra = if (schema.asInt == 2) setOf("buildCode", "stopOrigin") else emptySet()
+            val v2 = schema.asInt >= 2; val v3 = schema.asInt >= 3
+            val timing = if (v3) setOf("speechMs", "textMs", "deadlineValue", "deadlineLimit") else emptySet()
+            val extraNumbers = (if (v2) setOf("buildCode") else emptySet()) + timing
+            val extra = (if (v2) setOf("buildCode", "stopOrigin") else emptySet()) + timing +
+                (if (v3) setOf("deadlineKind") else emptySet())
             require(row.keySet() == numbers + setOf("phase", "stage", "reason", "refusal", "consumed", "pcm", "startedAtMs") + extra)
             for (name in numbers + "startedAtMs" + extraNumbers) {
                 val item = row[name].asJsonPrimitive
@@ -106,8 +117,12 @@ internal class ResidentLiveAttempt(private val file: File,
                 startAgeMs = row["startAgeMs"].asLong, endAgeMs = row["endAgeMs"].asLong,
                 rssKiB = row["rssKiB"].asLong, hwmKiB = row["hwmKiB"].asLong, peakPssKiB = row["peakPssKiB"].asLong,
                 refusal = ResidentTrialRefusal.valueOf(row["refusal"].asString),
-                buildCode = if (schema.asInt == 2) row["buildCode"].asLong else 0,
-                stopOrigin = if (schema.asInt == 2) CaptionStopOrigin.valueOf(row["stopOrigin"].asString) else CaptionStopOrigin.UNKNOWN)
+                buildCode = if (v2) row["buildCode"].asLong else 0,
+                stopOrigin = if (v2) CaptionStopOrigin.valueOf(row["stopOrigin"].asString) else CaptionStopOrigin.UNKNOWN,
+                speechMs = if (v3) row["speechMs"].asLong else 0, textMs = if (v3) row["textMs"].asLong else 0,
+                deadlineKind = if (v3) CaptionDeadlineKind.valueOf(row["deadlineKind"].asString) else CaptionDeadlineKind.NONE,
+                deadlineValue = if (v3) row["deadlineValue"].asLong else 0,
+                deadlineLimit = if (v3) row["deadlineLimit"].asLong else 0)
         }.getOrNull()
     }
 }

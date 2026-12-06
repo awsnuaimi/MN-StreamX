@@ -9,16 +9,22 @@ internal interface RootSpeechRecognizer {
     fun accept(pcm: ShortArray): Endpoint?
     fun finish(): Endpoint
     fun reset()
+    /** Finalize the current decoder result at an externally confirmed acoustic pause. */
+    fun boundary(): Endpoint? = null
 }
 
-/** Continuous 16kHz stream. Window boundaries never finalize or reset a sentence. */
-internal class RootSpeechStream(private val voice: RootSpeechRecognizer) {
+/** Continuous 16kHz stream. Packet boundaries never finalize or reset a sentence.
+ * The resident route may request a native final result at a confirmed acoustic clause pause. */
+internal class RootSpeechStream(private val voice: RootSpeechRecognizer, clauses: Boolean = false,
+    private val onClause: (Int) -> Unit = {}) {
     data class Segment(val text: String, val startUs: Long, val endUs: Long)
     private var previousEnd: Long? = null
     private var epoch = 0L
     private var sentenceStart = 0L
     private val pcm = ShortArray(1600)
     private var finished = false
+    private val boundary = if (clauses) RootSpeechBoundary() else null
+    private var clauseCount = 0
     var resets = 0; private set
     var audioSamples = 0L; private set
     var gapsUs = 0L; private set
@@ -47,6 +53,7 @@ internal class RootSpeechStream(private val voice: RootSpeechRecognizer) {
                 voice.reset(); resets++
             }
             epoch = window.startUs; sentenceStart = window.startUs
+            boundary?.reset()
         }
         var offset = 0
         while (offset < window.samples.size) {
@@ -54,9 +61,19 @@ internal class RootSpeechStream(private val voice: RootSpeechRecognizer) {
             val count = minOf(pcm.size, window.samples.size - offset)
             val chunk = if (count == pcm.size) pcm else ShortArray(count)
             CaptionPcm16.fill(window.samples, offset, chunk)
+            val clause = boundary?.accept(chunk) == true
             val endpoint = voice.accept(chunk)
             offset += count; audioSamples += count
-            if (endpoint != null) emit(endpoint, window.startUs + offset * 1_000_000L / 16000, delivered)
+            val end = window.startUs + offset * 1_000_000L / 16000
+            if (endpoint != null) {
+                emit(endpoint, end, delivered); boundary?.reset()
+            } else if (clause) {
+                beforeChunk()
+                voice.boundary()?.let {
+                    // This is the decoder's final result, never a partial hypothesis or guessed text.
+                    clauseCount++; emit(it, end, delivered); boundary?.reset(); onClause(clauseCount)
+                }
+            }
         }
         previousEnd = window.startUs + window.samples.size * 1_000_000L / 16000
     }

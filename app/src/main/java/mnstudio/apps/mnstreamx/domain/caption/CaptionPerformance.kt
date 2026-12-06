@@ -3,8 +3,12 @@ package mnstudio.apps.mnstreamx.domain.caption
 import mnstudio.apps.mnstreamx.domain.model.*
 import java.util.concurrent.TimeoutException
 
-class CaptionDeadlineException(val stage: CaptionStage, val elapsedMillis: Long, val budgetMillis: Long) :
-    TimeoutException("Caption stage exceeded its processing budget")
+enum class CaptionDeadlineKind { NONE, COMPUTE, MEDIA_AGE, QUEUE_WAIT, UTTERANCE_LENGTH, QUEUE_DEPTH }
+class CaptionDeadlineException(val stage: CaptionStage, val elapsedMillis: Long, val budgetMillis: Long,
+    val kind: CaptionDeadlineKind) : TimeoutException("Caption stage exceeded its processing budget") {
+    constructor(stage: CaptionStage, elapsedMillis: Long, budgetMillis: Long) :
+        this(stage, elapsedMillis, budgetMillis, CaptionDeadlineKind.COMPUTE)
+}
 
 /** Input inactivity is separate from ASR/MT compute time; never blame device speed for absent PCM. */
 class CaptionAudioWaitException(val waitMillis: Long) : TimeoutException("Caption audio did not arrive")

@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResidentPerformanceWireTest {
+    @Test fun packetPolicyAndDeadlineDetailsCarryNoFreeText() {
+        assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_PCM | 0 ms | window_ms=500,tap_capacity=24,service_capacity=32"))
+        assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_DEADLINE | 4250 ms | kind=MEDIA_AGE,value=4250,limit=4000"))
+        assertNull(PolishCaptionWire.performanceLine("RESIDENT_DEADLINE | 4250 ms | kind=private,value=4250,limit=4000"))
+        assertNull(PolishCaptionWire.performanceLine("RESIDENT_PCM | 0 ms | window_ms=500,tap_capacity=24,service_capacity=32,text=private"))
+    }
     @Test fun audioInactivityCrossesIpcAsAFixedReasonAndANumericWait() {
         assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_STOP | 0 ms | reason=audio_wait"))
         assertNotNull(PolishCaptionWire.performanceLine("RESIDENT_AUDIO_WAIT | 12000 ms | wait_ms=12000"))

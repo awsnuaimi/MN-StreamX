@@ -8,7 +8,11 @@ import java.nio.ByteBuffer
 /** Only decoded audio from this player is copied. No microphone or system-wide capture. */
 class CaptionAudioTap : CaptionAudioInput {
     private class Receiver(buffered: Boolean, val continuous: Boolean) {
-        val queue = if (buffered) CaptionAudioBuffer.polish() else CaptionAudioBuffer.latest()
+        val queue = when {
+            continuous -> CaptionAudioBuffer.continuousTap()
+            buffered -> CaptionAudioBuffer.polish()
+            else -> CaptionAudioBuffer.latest()
+        }
         var format: PcmFormat? = null
         var assembler: PcmWindowAssembler? = null
         var delivered = false
@@ -70,7 +74,7 @@ class CaptionAudioTap : CaptionAudioInput {
             }
         }
         receiver.assembler?.let { assembler ->
-            assembler.limitWindow(windowMillis)
+            assembler.limitWindow(if (receiver.continuous) ContinuousCaptionPcm.WINDOW_MS else windowMillis)
             assembler.accept(data, ptsUs)
         }
     }

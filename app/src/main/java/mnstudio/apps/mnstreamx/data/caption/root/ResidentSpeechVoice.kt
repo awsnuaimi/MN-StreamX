@@ -4,9 +4,10 @@ import mnstudio.apps.mnstreamx.domain.caption.AudioWindow
 import mnstudio.apps.mnstreamx.domain.caption.ContinuousCaptionScheduler
 
 /** Preserve PCM and media timestamps even when an in-flight renderer window is longer than 2s. */
-internal class ResidentSpeechVoice(voice: RootSpeechRecognizer, private val memory: () -> Unit) :
+internal class ResidentSpeechVoice(voice: RootSpeechRecognizer, onClause: (Int) -> Unit = {},
+    private val memory: () -> Unit) :
     ContinuousCaptionScheduler.Voice {
-    private val stream = RootSpeechStream(voice)
+    private val stream = RootSpeechStream(voice, clauses = true, onClause = onClause)
     private fun send(segment: RootSpeechStream.Segment, deliver: (ContinuousCaptionScheduler.Segment) -> Unit) =
         deliver(ContinuousCaptionScheduler.Segment(segment.text, segment.startUs, segment.endUs))
     override fun accept(window: AudioWindow, check: () -> Unit,

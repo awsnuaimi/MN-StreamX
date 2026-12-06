@@ -14,6 +14,7 @@ import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabEngine
 import mnstudio.apps.mnstreamx.domain.caption.CaptionAudioInput
 import mnstudio.apps.mnstreamx.domain.caption.CaptionAudioWaitException
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDeadlineException
+import mnstudio.apps.mnstreamx.domain.caption.ContinuousCaptionPcm
 import mnstudio.apps.mnstreamx.domain.caption.CaptionDiagnosticJournal
 import mnstudio.apps.mnstreamx.domain.caption.CaptionMemoryException
 import mnstudio.apps.mnstreamx.domain.caption.CaptionPipelineState
@@ -62,7 +63,9 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                             .resolve(PolishVoskModels.bundle.id).resolve(PolishVoskModels.FOLDER)
                         RootVoskVoice(folder).use { voice ->
                             guard.check()
-                            val sourceVoice = ResidentSpeechVoice(voice) { guard.check() }
+                            val sourceVoice = ResidentSpeechVoice(voice, onClause = { count ->
+                                CaptionDiagnosticJournal.record("RESIDENT_BOUNDARIES", 0, "count=$count")
+                            }) { guard.check() }
                             val speech = object : ContinuousCaptionScheduler.Voice {
                                 override fun accept(window: mnstudio.apps.mnstreamx.domain.caption.AudioWindow,
                                     check: () -> Unit, deliver: (ContinuousCaptionScheduler.Segment) -> Unit) {
@@ -75,6 +78,8 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                             }, "caption-resident-text") }.asCoroutineDispatcher().use { dispatcher ->
                                 // Overlay and all existing cue producers use nanoTime's clock domain.
                                 attempt.stage(ResidentTrialStage.WAIT_AUDIO)
+                                CaptionDiagnosticJournal.record("RESIDENT_PCM", 0,
+                                    "window_ms=${ContinuousCaptionPcm.WINDOW_MS},tap_capacity=${ContinuousCaptionPcm.TAP_CAPACITY},service_capacity=${ContinuousCaptionPcm.SERVICE_CAPACITY}")
                                 ContinuousCaptionScheduler(dispatcher, { System.nanoTime() / 1_000_000 },
                                     snapshot = attempt::metrics).run(input, speech,
                                     ContinuousCaptionScheduler.Text { text, check ->
@@ -127,6 +132,11 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                     CaptionStage.LAG -> ResidentTrialReason.LAG
                 }
                 else -> ResidentTrialReason.FAILURE
+            }
+            if (e is CaptionDeadlineException) {
+                attempt.deadline(e)
+                CaptionDiagnosticJournal.record("RESIDENT_DEADLINE", e.elapsedMillis.coerceIn(0, 600000),
+                    "kind=${e.kind},value=${e.elapsedMillis.coerceIn(0, 999999999999)},limit=${e.budgetMillis.coerceIn(0, 999999999999)}")
             }
             attempt.end(ResidentTrialPhase.STOPPED, savedReason)
             CaptionDiagnosticJournal.record("RESIDENT_STOP", 0, "reason=$reason")

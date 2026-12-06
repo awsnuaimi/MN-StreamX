@@ -9,8 +9,9 @@ import java.io.File
 internal class RootVoskVoice(folder: File) : RootSpeechRecognizer, AutoCloseable {
     private val model = Model(folder.absolutePath)
     private var voice: Recognizer? = null
+    private var audioSamples = 0L
     init {
-        try { voice = Recognizer(model, 16000f).also { it.setWords(true) } }
+        try { voice = Recognizer(model, 16000f).also { it.setWords(true); it.setPartialWords(true) } }
         catch (e: Throwable) { model.close(); throw e }
     }
     private fun result(raw: String): RootSpeechRecognizer.Endpoint {
@@ -21,10 +22,23 @@ internal class RootVoskVoice(folder: File) : RootSpeechRecognizer, AutoCloseable
     }
     override fun accept(pcm: ShortArray): RootSpeechRecognizer.Endpoint? {
         val recognizer = checkNotNull(voice)
+        audioSamples += pcm.size
         return if (recognizer.acceptWaveForm(pcm, pcm.size)) result(recognizer.result) else null
     }
     override fun finish() = result(checkNotNull(voice).finalResult)
-    override fun reset() = checkNotNull(voice).reset()
+    // Vosk Result() finalizes the running decoder; its next AcceptWaveform continues via
+    // the same endpoint transition used after a naturally detected pause. Do not Reset() here.
+    override fun boundary(): RootSpeechRecognizer.Endpoint? {
+        val recognizer = checkNotNull(voice)
+        val words = JSONObject(recognizer.partialResult).optJSONArray("partial_result") ?: return null
+        if (words.length() == 0) return null
+        val last = words.optJSONObject(words.length() - 1) ?: return null
+        if (!RootSpeechBoundary.wordReady(audioSamples, last.optDouble("end", Double.NaN),
+                last.optDouble("conf", Double.NaN))) return null
+        // Partial word metadata only confirms the pause. Only the final Result() text is emitted.
+        return result(recognizer.result)
+    }
+    override fun reset() { checkNotNull(voice).reset(); audioSamples = 0 }
     override fun close() {
         val previous = voice ?: return; voice = null
         try { previous.close() } finally { model.close() }

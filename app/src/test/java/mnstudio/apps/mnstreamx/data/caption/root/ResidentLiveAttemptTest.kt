@@ -10,6 +10,40 @@ import org.junit.rules.TemporaryFolder
 class ResidentLiveAttemptTest {
     @get:Rule val folder = TemporaryFolder()
     private val file get() = folder.root.resolve(ResidentLiveAttempt.FILE_NAME)
+    private fun com.google.gson.JsonObject.removeV3Fields() {
+        listOf("speechMs", "textMs", "deadlineKind", "deadlineValue", "deadlineLimit").forEach(::remove)
+    }
+    @Test fun timingAndTheFailedLagValueSurviveWhenTheLastAcceptedCueWasStillWithinBudget() {
+        ResidentLiveAttempt(file, buildCode = 136801).apply {
+            begin(); consumed(); audioStarted()
+            metrics(ContinuousCaptionScheduler.Metrics(12000, 1, 1, 0, 0, 0, 0, 5461, 3601, 7000, 1400))
+            deadline(CaptionDeadlineException(mnstudio.apps.mnstreamx.domain.model.CaptionStage.LAG,
+                4250, 4000, CaptionDeadlineKind.MEDIA_AGE))
+            end(ResidentTrialPhase.STOPPED, ResidentTrialReason.LAG)
+        }
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertEquals(3601L, saved.endAgeMs); assertEquals(4250L, saved.deadlineValue)
+        assertEquals(4000L, saved.deadlineLimit); assertEquals(CaptionDeadlineKind.MEDIA_AGE, saved.deadlineKind)
+        assertEquals(7000L, saved.speechMs); assertEquals(1400L, saved.textMs)
+    }
+    @Test fun schemaTwoDoesNotInventTheCauseOrTimingOfAnOldLagStop() {
+        ResidentLiveAttempt(file, buildCode = 136701).apply { begin(); consumed() }
+        val json = JsonParser.parseString(file.readText()).asJsonObject
+        json.addProperty("schema", 2); json["record"].asJsonObject.removeV3Fields()
+        file.writeText(json.toString())
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertEquals(136701L, saved.buildCode); assertTrue(saved.consumed)
+        assertEquals(CaptionDeadlineKind.NONE, saved.deadlineKind)
+        assertEquals(0L, saved.speechMs); assertEquals(0L, saved.textMs)
+    }
+    @Test fun privateDeadlineCategoriesAndNonNumericValuesAreRejected() {
+        ResidentLiveAttempt(file).begin(); val original = file.readText()
+        val json = JsonParser.parseString(original).asJsonObject
+        json["record"].asJsonObject.addProperty("deadlineKind", "private dialogue")
+        file.writeText(json.toString()); assertNull(ResidentLiveAttempt.read(file))
+        file.writeText(original.replace("\"deadlineValue\":0", "\"deadlineValue\":1.5"))
+        assertNull(ResidentLiveAttempt.read(file))
+    }
     @Test fun aNoAudioStopPersistsWithoutInventingARecognitionOrMemoryFailure() {
         ResidentLiveAttempt(file, buildCode = 136501).apply {
             begin(); consumed(); stage(ResidentTrialStage.WAIT_AUDIO)
@@ -35,7 +69,7 @@ class ResidentLiveAttemptTest {
         ResidentLiveAttempt(file, buildCode = 136301).apply { begin(); consumed() }
         val json = JsonParser.parseString(file.readText()).asJsonObject
         json.addProperty("schema", 1)
-        json["record"].asJsonObject.apply { remove("buildCode"); remove("stopOrigin") }
+        json["record"].asJsonObject.apply { remove("buildCode"); remove("stopOrigin"); removeV3Fields() }
         file.writeText(json.toString())
         val saved = checkNotNull(ResidentLiveAttempt.read(file))
         assertTrue(saved.consumed); assertEquals(0L, saved.buildCode)

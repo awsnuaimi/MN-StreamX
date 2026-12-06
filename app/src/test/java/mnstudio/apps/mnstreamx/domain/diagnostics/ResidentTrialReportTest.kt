@@ -7,6 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResidentTrialReportTest {
+    @Test fun failedDeadlineDetailsAreSeparateFromTheAgesOfPreviouslyAcceptedCues() {
+        val record = ResidentTrialSnapshot(ResidentTrialPhase.STOPPED, ResidentTrialStage.INFERENCE, 0,
+            reason = ResidentTrialReason.LAG, endAgeMs = 3601, speechMs = 7000, textMs = 1400,
+            deadlineKind = CaptionDeadlineKind.UTTERANCE_LENGTH, deadlineValue = 9000, deadlineLimit = 8000)
+        val rows = ResidentTrialReport.lines(record, false)
+        assertTrue(rows.contains("RESIDENT_LAST_TIMING | speech_ms=7000,text_ms=1400"))
+        assertTrue(rows.contains("RESIDENT_LAST_DEADLINE | kind=UTTERANCE_LENGTH,value=9000,limit=8000"))
+        assertTrue(rows.any { it.contains("end_max_ms=3601") })
+    }
     @Test fun theSavedBuildAndCancellationOriginAreExportedAsFixedFields() {
         val snapshot = ResidentTrialSnapshot(ResidentTrialPhase.CANCELLED, ResidentTrialStage.TEXT_LOAD, 0,
             buildCode = 136301, stopOrigin = CaptionStopOrigin.LIFECYCLE_STOPPED)

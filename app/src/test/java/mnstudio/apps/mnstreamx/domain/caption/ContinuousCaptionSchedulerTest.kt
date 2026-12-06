@@ -102,6 +102,7 @@ class ContinuousCaptionSchedulerTest {
                 .run(input, many, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) {}
         }.exceptionOrNull()
         assertEquals(CaptionStage.THROUGHPUT, (failure as CaptionDeadlineException).stage)
+        assertEquals(CaptionDeadlineKind.QUEUE_DEPTH, failure.kind)
         assertTrue(input.closed)
     }
     @Test fun outdatedDialogueIsNeverPublished() = runTest {
@@ -112,6 +113,7 @@ class ContinuousCaptionSchedulerTest {
                 .run(input, voice, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) { if (it.cue != null) cues++ }
         }.exceptionOrNull()
         assertEquals(CaptionStage.LAG, (failure as CaptionDeadlineException).stage)
+        assertEquals(CaptionDeadlineKind.MEDIA_AGE, failure.kind)
         assertEquals(0, cues)
     }
     @Test fun translationDeadlineIsCheckedAfterTheLastNativeCallToo() = runTest {
@@ -121,6 +123,35 @@ class ContinuousCaptionSchedulerTest {
                 .run(input, voice, ContinuousCaptionScheduler.Text { _, _ -> delay(12001); accepted() }) {}
         }.exceptionOrNull()
         assertEquals(CaptionStage.TRANSLATION, (failure as CaptionDeadlineException).stage)
+        assertEquals(CaptionDeadlineKind.COMPUTE, failure.kind)
+    }
+    @Test fun aLongEndpointHasItsOwnCauseEvenWithInstantRecognitionAndTranslation() = runTest {
+        val input = Input(); input.channel.send(window(8_000_000)); input.channel.close()
+        val long = object : ContinuousCaptionScheduler.Voice {
+            override fun accept(window: AudioWindow, check: () -> Unit,
+                deliver: (ContinuousCaptionScheduler.Segment) -> Unit) {
+                deliver(ContinuousCaptionScheduler.Segment("long phrase", 0, 9_000_000))
+            }
+            override fun finish(deliver: (ContinuousCaptionScheduler.Segment) -> Unit) = Unit
+        }
+        val failure = runCatching {
+            ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { testScheduler.currentTime })
+                .run(input, long, ContinuousCaptionScheduler.Text { _, _ -> accepted() }) {}
+        }.exceptionOrNull() as CaptionDeadlineException
+        assertEquals(CaptionDeadlineKind.UTTERANCE_LENGTH, failure.kind)
+        assertEquals(9000L, failure.elapsedMillis); assertEquals(8000L, failure.budgetMillis)
+    }
+    @Test fun queueAndTranslationWaitIsDistinctFromUnknownMediaPosition() = runTest {
+        val input = Input(); input.channel.send(window()); input.channel.close()
+        var measured = ContinuousCaptionScheduler.Metrics(0, 0, 0, 0, 0, 0, 0, 0, 0)
+        val failure = runCatching {
+            ContinuousCaptionScheduler(StandardTestDispatcher(testScheduler), { testScheduler.currentTime },
+                snapshot = { measured = it })
+                .run(input, voice, ContinuousCaptionScheduler.Text { _, _ -> delay(4001); accepted() }) {}
+        }.exceptionOrNull() as CaptionDeadlineException
+        assertEquals(CaptionDeadlineKind.QUEUE_WAIT, failure.kind)
+        assertEquals(4001L, failure.elapsedMillis); assertEquals(4000L, failure.budgetMillis)
+        assertEquals(4001L, measured.textMs)
     }
     @Test fun cancellationJoinsTextCleanupBeforeReturningToTheNativeOwners() = runTest {
         val input = Input(); val entered = CompletableDeferred<Unit>(); var cleaned = false

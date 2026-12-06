@@ -35,8 +35,14 @@ class PolishCaptionService : Service() {
     private inner class Session(val id: Int, val client: Messenger, direct: Boolean) : CaptionAudioInput {
         private var totalDropped = 0L
         val accounting = CaptionAudioAccounting()
-        val frames = if (direct) CaptionAudioBuffer.direct(accounting::undelivered)
-            else CaptionAudioBuffer.polish(accounting::undelivered)
+        @Volatile private var continuousPcm = false
+        val frames by lazy {
+            when {
+                continuousPcm -> CaptionAudioBuffer.continuousService(accounting::undelivered)
+                direct -> CaptionAudioBuffer.direct(accounting::undelivered)
+                else -> CaptionAudioBuffer.polish(accounting::undelivered)
+            }
+        }
         val death = IBinder.DeathRecipient { main.post { if (active === this) stopSession(origin = CaptionStopOrigin.BINDER_DIED) } }
         var observer: Job? = null
         var memoryStop: CaptionProgress? = null
@@ -47,8 +53,19 @@ class PolishCaptionService : Service() {
         override fun open(): CaptionFeed = feed(continuous = false)
         override fun openContinuous(): CaptionFeed = feed(continuous = true)
         private fun feed(continuous: Boolean): CaptionFeed {
+            // Choose the bounded queue before READY lets the client send its first PCM packet.
+            continuousPcm = continuous
+            val channel = frames
             reply(PolishCaptionWire.READY, Bundle().apply { putBoolean("continuousPcm", continuous) })
-            return CaptionFeed(frames) { frames.close() }
+            return CaptionFeed(channel) { channel.close() }
+        }
+        fun receive(pcm: ShortArray, startUs: Long) {
+            fun offer(window: AudioWindow) {
+                accounting.receive(window)
+                if (frames.trySend(window).isFailure) accounting.sendFailed(window)
+            }
+            if (continuousPcm) ContinuousCaptionPcm.receive(pcm, startUs, ::offer)
+            else offer(AudioWindow(FloatArray(pcm.size) { pcm[it] / 32768f }, startUs))
         }
         fun flushAudioDrops() {
             val (snapshot, discard) = synchronized(accounting) { accounting.snapshot() to accounting.discardSnapshot() }
@@ -127,10 +144,7 @@ class PolishCaptionService : Service() {
                 val pcm = message.data.getShortArray("pcm")
                 if (session.memoryStop == null && pcm != null && pcm.size <= PolishCaptionWire.MAX_SAMPLES) {
                     session.positionUs = message.data.getLong("position")
-                    val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
-                    val window = AudioWindow(samples, message.data.getLong("start"))
-                    session.accounting.receive(window)
-                    if (session.frames.trySend(window).isFailure) session.accounting.sendFailed(window)
+                    session.receive(pcm, message.data.getLong("start"))
                 }
                 session.acknowledge()
             }

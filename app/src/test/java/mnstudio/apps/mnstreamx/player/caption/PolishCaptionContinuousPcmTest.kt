@@ -77,8 +77,8 @@ class PolishCaptionContinuousPcmTest {
             translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)) {} }
         pump(); binding.connect(); pump()
         input.accept(ByteBuffer.allocate(64000), 0, PcmFormat(16000, 1, 2)); pump()
-        assertEquals(32000, binding.packets.single().size)
-        assertTrue(binding.packets.single().all { it == 0.toShort() })
+        assertEquals(4, binding.packets.size)
+        assertTrue(binding.packets.all { packet -> packet.size == 8000 && packet.all { it == 0.toShort() } })
         job.cancel(); pump(); job.join(); assertTrue(binding.unbound)
     }
 

@@ -21,7 +21,8 @@ class PcmWindowAssembler(private val format: PcmFormat, private val preserveQuie
     private var limitSamples = samples.size
 
     fun limitWindow(millis: Int) {
-        limitSamples = millis.coerceIn(CaptionWindowRecovery.MIN_CAPTURE_MILLIS, 5000) * 16
+        val minimum = if (preserveQuiet) ContinuousCaptionPcm.WINDOW_MS else CaptionWindowRecovery.MIN_CAPTURE_MILLIS
+        limitSamples = millis.coerceIn(minimum, 5000) * 16
     }
 
     fun reset() {
@@ -70,7 +71,7 @@ class PcmWindowAssembler(private val format: PcmFormat, private val preserveQuie
 
     private fun emit() {
         // Batch ASR retains its energy gate. Continuous ASR needs real quiet samples for endpointing.
-        if (count >= 16000 && (preserveQuiet || energy / count >= 0.00004)) offer(AudioWindow(samples.copyOf(count), startUs))
+        if (preserveQuiet || (count >= 16000 && energy / count >= 0.00004)) offer(AudioWindow(samples.copyOf(count), startUs))
         else offer(AudioWindow(FloatArray(0), startUs))
         count = 0; energy = 0.0; quiet = 0
     }

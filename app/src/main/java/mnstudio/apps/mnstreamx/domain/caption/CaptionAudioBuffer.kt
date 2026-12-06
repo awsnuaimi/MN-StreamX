@@ -14,4 +14,7 @@ internal object CaptionAudioBuffer {
     const val DIRECT_CAPACITY = 8
     fun direct(onUndelivered: (AudioWindow) -> Unit): Channel<AudioWindow> =
         Channel(DIRECT_CAPACITY, BufferOverflow.DROP_OLDEST, onUndeliveredElement = onUndelivered)
+    fun continuousTap(): Channel<AudioWindow> = Channel(ContinuousCaptionPcm.TAP_CAPACITY, BufferOverflow.DROP_OLDEST)
+    fun continuousService(onUndelivered: (AudioWindow) -> Unit): Channel<AudioWindow> =
+        Channel(ContinuousCaptionPcm.SERVICE_CAPACITY, BufferOverflow.DROP_OLDEST, onUndeliveredElement = onUndelivered)
 }

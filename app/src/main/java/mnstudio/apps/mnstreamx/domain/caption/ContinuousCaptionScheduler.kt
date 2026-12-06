@@ -21,7 +21,8 @@ class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher
     private val measure: (String, Long, String) -> Unit = CaptionDiagnosticJournal::record,
     private val snapshot: (Metrics) -> Unit = {}) {
     data class Metrics(val audioMs: Long, val attempts: Long, val accepted: Long, val rejected: Long,
-        val queueDrops: Long, val resets: Long, val missingMs: Long, val startAgeMs: Long, val endAgeMs: Long)
+        val queueDrops: Long, val resets: Long, val missingMs: Long, val startAgeMs: Long, val endAgeMs: Long,
+        val speechMs: Long = 0, val textMs: Long = 0)
     data class Segment(val text: String, val startUs: Long, val endUs: Long)
     interface Voice {
         fun accept(window: AudioWindow, check: () -> Unit, deliver: (Segment) -> Unit)
@@ -53,26 +54,30 @@ class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher
             measure("RESIDENT_CUES_TOTAL", 0, "attempts=$attempts,accepted=$accepted,rejected=$rejected,queue_drop=$overflow")
             measure("RESIDENT_FLOW_TOTAL", 0, "reset=$resets,missing_ms=$missingMs,epoch_drop=$epochDrops")
             measure("RESIDENT_AGE_TOTAL", 0, "n=$accepted,start_max_ms=$maxStartAge,end_max_ms=$maxEndAge")
-            snapshot(Metrics(audioMs, attempts, accepted, rejected, overflow, resets, missingMs, maxStartAge, maxEndAge))
+            snapshot(Metrics(audioMs, attempts, accepted, rejected, overflow, resets, missingMs, maxStartAge, maxEndAge,
+                speechMs, textMs))
         }
-        fun deadline(stage: CaptionStage, elapsed: Long, limit: Long) {
-            if (elapsed > limit) throw CaptionDeadlineException(stage, elapsed, limit)
+        fun deadline(stage: CaptionStage, elapsed: Long, limit: Long, kind: CaptionDeadlineKind = CaptionDeadlineKind.COMPUTE) {
+            if (elapsed > limit) throw CaptionDeadlineException(stage, elapsed, limit, kind)
         }
         fun lag(pending: Pending) {
             val position = input.positionUs
             val mediaAge = if (position == Long.MIN_VALUE) 0 else
                 ((position - pending.segment.endUs) / 1000).coerceAtLeast(0)
-            deadline(CaptionStage.LAG, maxOf(mediaAge, now() - pending.queuedAt), MAX_LAG_MS)
+            val queuedAge = (now() - pending.queuedAt).coerceAtLeast(0)
+            deadline(CaptionStage.LAG, maxOf(mediaAge, queuedAge), MAX_LAG_MS,
+                if (mediaAge >= queuedAge) CaptionDeadlineKind.MEDIA_AGE else CaptionDeadlineKind.QUEUE_WAIT)
         }
         fun offer(segment: Segment) {
             require(segment.text.isNotBlank() && segment.text.length <= 2000 &&
                 segment.startUs >= 0 && segment.endUs >= segment.startUs)
             val pending = synchronized(lock) { Pending(segment, epoch, now()) }
             // A long uninterrupted utterance is not a low-latency result, even if MT is fast.
-            deadline(CaptionStage.LAG, (segment.endUs - segment.startUs) / 1000, MAX_UTTERANCE_MS)
+            deadline(CaptionStage.LAG, (segment.endUs - segment.startUs) / 1000, MAX_UTTERANCE_MS,
+                CaptionDeadlineKind.UTTERANCE_LENGTH)
             if (!queue.trySend(pending).isSuccess) {
                 synchronized(lock) { overflow++ }; totals()
-                throw CaptionDeadlineException(CaptionStage.THROUGHPUT, 3, 2)
+                throw CaptionDeadlineException(CaptionStage.THROUGHPUT, 3, 2, CaptionDeadlineKind.QUEUE_DEPTH)
             }
         }
         measure("RESIDENT_ROUTE", 0, "mode=continuous")
@@ -133,7 +138,6 @@ class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher
                 }
             }
         }
-        input.limitWindow(2000)
         try {
             input.openContinuous().use { feed ->
                 while (true) {
@@ -158,12 +162,16 @@ class ContinuousCaptionScheduler(private val textDispatcher: CoroutineDispatcher
                         previousEnd = end
                     }
                     val began = now()
-                    voice.accept(window, {
-                        scopeContext.ensureActive()
-                        deadline(CaptionStage.SPEECH, now() - began, SPEECH_BUDGET_MS)
-                    }, ::offer)
-                    synchronized(lock) { audioMs += window.durationMillis; speechMs += (now() - began).coerceAtLeast(0) }
-                    totals()
+                    try {
+                        voice.accept(window, {
+                            scopeContext.ensureActive()
+                            deadline(CaptionStage.SPEECH, now() - began, SPEECH_BUDGET_MS)
+                        }, ::offer)
+                        synchronized(lock) { audioMs += window.durationMillis }
+                    } finally {
+                        synchronized(lock) { speechMs += (now() - began).coerceAtLeast(0) }
+                        totals()
+                    }
                     yield()
                 }
                 voice.finish(::offer)

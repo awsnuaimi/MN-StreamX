@@ -12,8 +12,11 @@ class CaptionAudioTapTest {
         val tap = CaptionAudioTap(); tap.limitWindow(2000)
         val continuous = tap.openContinuous()
         tap.accept(ByteBuffer.allocate(64000), 0, PcmFormat(16000, 1, 2))
-        val quiet = checkNotNull(continuous.windows.tryReceive().getOrNull())
-        assertEquals(2000L, quiet.durationMillis); assertTrue(quiet.samples.all { it == 0f })
+        repeat(4) { index ->
+            val quiet = checkNotNull(continuous.windows.tryReceive().getOrNull())
+            assertEquals(500L, quiet.durationMillis); assertEquals(index * 500_000L, quiet.startUs)
+            assertTrue(quiet.samples.all { it == 0f })
+        }
         val batch = tap.openBuffered(); continuous.close()
         tap.accept(ByteBuffer.allocate(64000), 2_000_000, PcmFormat(16000, 1, 2))
         assertTrue(checkNotNull(batch.windows.tryReceive().getOrNull()).samples.isEmpty())
