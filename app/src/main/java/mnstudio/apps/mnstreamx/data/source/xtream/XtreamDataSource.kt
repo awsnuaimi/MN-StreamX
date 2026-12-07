@@ -4,6 +4,8 @@ import mnstudio.apps.mnstreamx.data.model.XtreamChannelDto
 import mnstudio.apps.mnstreamx.data.network.HttpClient
 import okhttp3.OkHttpClient
 import mnstudio.apps.mnstreamx.util.LoadTimings
+import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveCapabilities
+import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveRoute
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,10 +16,12 @@ class XtreamDataSource(client: OkHttpClient? = null) {
 
     suspend fun fetchChannels(serverUrl: String, username: String, password: String): List<XtreamChannelDto> {
         val urls = XtreamUrls(serverUrl, username, password)
-        val extension = LoadTimings.measure(LoadTimings.Stage.XTREAM_ACCOUNT) {
-            http.read(urls.api(), 256 * 1024) { reader, _ -> XtreamAccountParser.extension(reader) }
+        val route = XtreamLiveRoute.parse(urls.stream("1", "ts"), urls.channelId("1"))
+        val token = route?.let(XtreamLiveCapabilities.registry::begin)
+        val output = LoadTimings.measure(LoadTimings.Stage.XTREAM_ACCOUNT) {
+            http.read(urls.api(), 256 * 1024) { reader, _ -> XtreamAccountParser.output(reader) }
         }
-        return LoadTimings.measure(LoadTimings.Stage.XTREAM_LISTS) {
+        val channels = LoadTimings.measure(LoadTimings.Stage.XTREAM_LISTS) {
             coroutineScope {
                 val categories = async {
                     http.read(urls.api("get_live_categories"), 2 * 1024 * 1024) { reader, active ->
@@ -26,7 +30,7 @@ class XtreamDataSource(client: OkHttpClient? = null) {
                 }
                 val streams = async {
                     http.read(urls.api("get_live_streams"), 20 * 1024 * 1024) { reader, active ->
-                        XtreamParser.channels(reader, urls, extension, emptyMap(), active)
+                        XtreamParser.channels(reader, urls, output.extension, emptyMap(), active)
                     }
                 }
                 val names = categories.await()
@@ -36,5 +40,10 @@ class XtreamDataSource(client: OkHttpClient? = null) {
                 }
             }
         }
+        currentCoroutineContext().ensureActive()
+        if (route != null && token != null) {
+            XtreamLiveCapabilities.registry.confirm(route, token, output.capabilities)
+        }
+        return channels
     }
 }

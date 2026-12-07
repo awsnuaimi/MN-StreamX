@@ -185,7 +185,10 @@ class LiveStreamTelemetryTest {
             List(6) { incident }, LiveStabilitySummary(), StabilityEvidence(true), StabilityMemoryResult(StabilityMemoryStatus.SAVED),
             LiveBufferDecisionSnapshot(43, LiveBufferProfile.HIGH, LiveBufferProfile.HIGH, BufferDecisionReason.LEARNED_WEAK, false), detail,
             HlsLiveEdgeDetail(confirmed = true, windowMs = 60_000, targetSegmentMs = 6_000,
-                reason = HlsEdgeReason.SEEK_REQUESTED, extraMs = 6_000, offsetLastMs = 24_000))
+                reason = HlsEdgeReason.SEEK_REQUESTED, extraMs = 6_000, offsetLastMs = 24_000),
+            LiveFormatDetail(LiveFormatCapabilities.BOTH, LiveStreamFormatHint.TS, LiveStreamFormatHint.TS,
+                LiveStreamFormatHint.HLS, LiveFormatReason.SOURCE_ENDED, 1, 2, null,
+                LiveFormatBlock.NONE, true, true))
         val events = List(64) { DiagnosticEvent(it.toLong(), Long.MAX_VALUE, DiagnosticArea.CONNECTION, DiagnosticIssue.TLS) }
         val recorder = PerformanceRecorder { 0L }
         PerformanceStage.entries.filter { it != PerformanceStage.NAV_COMPOSE }.forEach { recorder.recordMillis(it, 600_000) }
@@ -196,7 +199,7 @@ class LiveStreamTelemetryTest {
             repeat(96) { CaptionDiagnosticJournal.record("CAPTION_LATENCY", 18_000, "a".repeat(64)) }
             for (lang in HomeLanguage.entries) {
                 val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, emptyList(), events, lang)
-                for (marker in listOf("LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
+                for (marker in listOf("LIVE_FORMAT_CAPABILITIES", "LIVE_FORMAT_SELECTION", "LIVE_FORMAT_FALLBACK", "LIVE_FORMAT_MEMORY", "LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
                     "LIVE_BUFFER_DRAIN", "LIVE_BUFFER_ALLOCATED", "LIVE_LOADING_STATE", "LIVE_BUFFERING_CONTEXT", "LIVE_RECOVERY_DECISION", "LIVE_BUFFER_PROFILE",
                     "LIVE_TIMELINE_INTEGRITY", "LIVE_READ_DEMAND", "LIVE_ERROR_CLASS", "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_WINDOW_DISTANCE", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT")) {
                     assertEquals(8, Regex("$marker [|]").findAll(report).count())

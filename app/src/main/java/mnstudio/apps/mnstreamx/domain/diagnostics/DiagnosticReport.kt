@@ -81,6 +81,10 @@ object DiagnosticReport {
                     "S4.4: المدة فوق 120 ثانية مشكوك فيها؛ الأصل محفوظ، ولا تُصحّح طوابع الوسائط. read_wait يقيس استدعاء read لا الشبكة وحدها. الاستعادة المبكرة مشروطة بمخزن منخفض وطلب قراءة نشط وشبكة موثقة؛ بقية المهل ثابتة.",
                     "S4.4: media durations over 120 s are suspect; raw values retained, timestamps not rewritten. Read waits measure read calls, not just network. Early recovery requires low buffer, pending read and validated network; other timeouts unchanged.",
                     "S4.4: Medienzeiten über 120 s sind verdächtig; Rohwerte bleiben, Zeitstempel unverändert. Read-Wartezeit misst Leseaufrufe, nicht nur das Netz. Früher Watchdog nur bei niedrigem Puffer, offenem Leseaufruf und validiertem Netz; andere Fristen unverändert."))
+                appendLine(text.text(
+                    "S5: الصيغ المسموحة من استيراد XTREAM صريح؛ لا تبديل دون BOTH. learned_queued طلب حفظ لا ضمان كتابة. عند mixed لا يُدرّب S2 من الجلسة؛ المخزن والصيغة الحالية لآخر محاولة.",
+                    "S5: formats explicitly confirmed by XTREAM import; no fallback without BOTH. learned_queued is a write request, not disk confirmation. Mixed selections do not train S2; current format/profile refer to the latest attempt.",
+                    "S5: Formate durch XTREAM-Import explizit bestätigt; kein Wechsel ohne BOTH. learned_queued ist ein Speicherauftrag, keine Schreibbestätigung. Gemischte Auswahlen trainieren S2 nicht; aktuelles Format/Pufferprofil gelten für den letzten Versuch."))
                 if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
                     appendLine(text.text(
                         "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
@@ -97,6 +101,12 @@ object DiagnosticReport {
                         " | retries=${item.recoveryAttempts.coerceIn(0, 1_000_000)}" +
                         " | errors=${item.playerErrors.coerceIn(0, 1_000_000)} | finished=${item.finished}" +
                         " | interruptions=${item.interruptionCount.coerceIn(0, 1_000_000)}")
+                    item.formatDetail?.let { f ->
+                        appendLine("  LIVE_FORMAT_CAPABILITIES | allowed=${f.capabilities}")
+                        appendLine("  LIVE_FORMAT_SELECTION | original=${f.original} | initial=${f.initial} | current=${f.current} | reason=${f.reason} | mixed=${f.mixed}")
+                        appendLine("  LIVE_FORMAT_FALLBACK | switches=${f.switches} | eligible_errors=${f.eligibleErrors} | pending=${f.pending ?: "-"} | blocker=${f.blocker}")
+                        appendLine("  LIVE_FORMAT_MEMORY | learned_queued=${f.learned}")
+                    }
                     item.stability?.let { stable ->
                         appendLine("  LIVE_OUTPUT_PROBE | cleared=${stable.clearedSuspects.coerceIn(0, 1_000_000)} | confirmed=${stable.confirmedOutputStalls.coerceIn(0, 1_000_000)}")
                         appendLine("  LIVE_BUFFER_LEVEL | n=${stable.bufferSamples.coerceIn(0, 1_000_000)} | min_ms=${stable.bufferMinMs?.reportDuration() ?: "-"}" +

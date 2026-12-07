@@ -16,6 +16,7 @@ class PlayerController(context: Context) {
     private val manager = ExoPlayerManager(appContext)
     // Starts the existing IO worker early, without blocking player initialization.
     internal val stabilityMemory = mnstudio.apps.mnstreamx.data.diagnostics.DeviceStabilityMemory.forApp(appContext)
+    internal val formatMemory = mnstudio.apps.mnstreamx.data.diagnostics.DeviceLiveFormatMemory.forApp(appContext)
     private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
 
     internal fun bufferDecision(identity: StabilityIdentity?): AdaptiveBufferDecision {

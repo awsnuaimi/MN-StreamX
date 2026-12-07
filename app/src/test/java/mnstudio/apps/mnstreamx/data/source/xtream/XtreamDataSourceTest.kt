@@ -1,6 +1,10 @@
 package mnstudio.apps.mnstreamx.data.source.xtream
 
 import mnstudio.apps.mnstreamx.domain.model.PlaylistLoadException
+import mnstudio.apps.mnstreamx.domain.performance.LiveFormatCapabilities
+import mnstudio.apps.mnstreamx.domain.performance.LiveStreamFormatHint
+import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveCapabilities
+import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveRoute
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -55,6 +59,20 @@ class XtreamDataSourceTest {
         assertTrue(requests.all { it.encodedPath == "/player_api.php" })
         assertEquals(null, requests.first().queryParameter("action"))
         assertEquals(setOf("get_live_categories", "get_live_streams"), requests.drop(1).map { it.queryParameter("action") }.toSet())
+    }
+
+    @Test fun onlyExplicitDualFormatImportAuthorizesAlternateAndNewImportRevokesIt() = runBlocking {
+        success()
+        val row = fetch().single()
+        val route = requireNotNull(XtreamLiveRoute.parse(row.streamUrl, row.channelId))
+        assertEquals(LiveFormatCapabilities.BOTH, XtreamLiveCapabilities.registry.lookup(route))
+        assertEquals(server.url("/live/user/password/123.m3u8").toString(), route.url(LiveStreamFormatHint.HLS))
+        success("""{"user_info":{"auth":1,"status":"Active"}}""")
+        fetch()
+        assertEquals(LiveFormatCapabilities.UNKNOWN, XtreamLiveCapabilities.registry.lookup(route))
+        success("""{"user_info":{"auth":1,"status":"Active","allowed_output_formats":["ts"]}}""")
+        fetch()
+        assertEquals(LiveFormatCapabilities.TS_ONLY, XtreamLiveCapabilities.registry.lookup(route))
     }
 
     @Test fun reservedCredentialCharactersAndServerSubdirectoryAreEncodedCorrectly() = runBlocking {

@@ -34,6 +34,11 @@ import mnstudio.apps.mnstreamx.domain.performance.AdaptiveBufferDecision
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 import mnstudio.apps.mnstreamx.domain.performance.LiveStreamFormatHint
 import mnstudio.apps.mnstreamx.domain.performance.LiveReadStallPolicy
+import mnstudio.apps.mnstreamx.domain.performance.LiveFormatCapabilities
+import mnstudio.apps.mnstreamx.domain.performance.LiveFormatPolicy
+import mnstudio.apps.mnstreamx.domain.performance.LiveFormatReason
+import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveCapabilities
+import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -59,6 +64,13 @@ internal class PlayerPlaybackSession(
         private set
     private var channel = initialChannel
     private var bufferSelection = Any()
+    private var formatRoute = XtreamLiveRoute.parse(initialChannel.streamUrl, initialChannel.id)
+    private var formatRun: LiveFormatPolicy? = null
+    private var lastAttemptFormat: LiveStreamFormatHint? = null
+    private fun capabilities() = formatRoute?.let(XtreamLiveCapabilities.registry::lookup)
+        ?: LiveFormatCapabilities.UNKNOWN
+    private fun publishFormat() { formatRun?.let { health?.formatSelection(it.snapshot()) } }
+
     private var retryToken = 0
     private var generation = 0L
     private var started = false
@@ -78,6 +90,7 @@ internal class PlayerPlaybackSession(
         onState = { state ->
             health?.recoveryChanged(state.phase)
             if (state.phase == LiveRecoveryPhase.WAITING_NETWORK) {
+                formatRun?.networkChanged(); publishFormat()
                 health?.bufferEnded()
                 retireAttempt()
                 onBuffering(channel, false)
@@ -105,6 +118,7 @@ internal class PlayerPlaybackSession(
         val previousSpeed = player?.playbackParameters
         if (running) stop()
         captionAudio = tap
+        formatRun = null; lastAttemptFormat = null; bufferSelection = Any()
         controller.configureCaptionAudio(tap)
         if (running) {
             start()
@@ -121,12 +135,15 @@ internal class PlayerPlaybackSession(
         recovery.reset()
         health?.finish(); health = null
         channel = selected; retryToken = retry
+        formatRoute = XtreamLiveRoute.parse(selected.streamUrl, selected.id)
+        formatRun = null; lastAttemptFormat = null
         bufferSelection = Any()
         savedPosition = 0L; wasLive = true; shouldPlay = true
         if (started) playSelection(resume = false)
     }
 
     fun cancelRecovery() {
+        formatRun?.permissionLost(); publishFormat()
         health?.playbackSuspended()
         recovery.close()
         stopProgressMonitor()
@@ -146,6 +163,7 @@ internal class PlayerPlaybackSession(
                         Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) return
                 if (!started || this@PlayerPlaybackSession.player !== player || !isSelected(channel)) return
                 if (!player.canPlayLive()) {
+                    formatRun?.permissionLost(); publishFormat()
                     health?.playbackSuspended()
                     recovery.playbackPermissionChanged()
                     onBuffering(channel, false)
@@ -172,11 +190,16 @@ internal class PlayerPlaybackSession(
                 if (stabilityNetworkHandle != null && handle != stabilityNetworkHandle) {
                     health?.stabilityConnectionChanged(StabilityConnection.UNKNOWN)
                 }
+                val previousConnection = stabilityConnection
+                val previousHandle = stabilityNetworkHandle
                 stabilityNetworkHandle = handle
                 stabilityConnection = when (value) {
                     PlaybackConnection.Unknown -> StabilityConnection.UNKNOWN
                     PlaybackConnection.Offline -> StabilityConnection.OFFLINE
                     is PlaybackConnection.Online -> if (value.validated) StabilityConnection.VALIDATED else StabilityConnection.UNVALIDATED
+                }
+                if (previousConnection != stabilityConnection || previousHandle != handle) {
+                    formatRun?.networkChanged(); publishFormat()
                 }
                 health?.stabilityConnectionChanged(stabilityConnection)
                 recovery.networkChanged(value)
@@ -188,16 +211,31 @@ internal class PlayerPlaybackSession(
     private fun playSelection(resume: Boolean, automatic: Boolean = false) {
         val created = player ?: return
         if (!isSelected(channel)) return
-        val measurement = health ?: run {
-            val identity = StabilityIdentity.from(channel.streamUrl, channel.id, captionAudio != null)
-            val decision = controller.bufferDecision(identity)
-            bufferDecision = decision
-            LivePlaybackHealthJournal.begin(identity, controller.stabilityMemory, captionAudio != null, decision).also {
-                health = it
-                it.stabilityConnectionChanged(stabilityConnection)
-            }
+        val route = formatRoute
+        val originalFormat = LiveStreamFormatHint.from(channel.streamUrl)
+        val allowedFormats = capabilities()
+        val memoryKey = route?.memoryKey(captionAudio != null)
+        val format = formatRun ?: LiveFormatPolicy(originalFormat, allowedFormats,
+            memoryKey?.let(controller.formatMemory::lookup)).also { formatRun = it }
+        val streamFormat = format.prepare(allowedFormats, automatic,
+            stabilityConnection == StabilityConnection.VALIDATED && created.canPlayLive()) {
+            route != null && controller.formatMemory.claimSwitch(route.channelKey, SystemClock.elapsedRealtime())
         }
+        val actualUrl = if (streamFormat == originalFormat) channel.streamUrl
+            else checkNotNull(route?.url(streamFormat))
+        val identity = StabilityIdentity.from(actualUrl, channel.id, captionAudio != null)
+        if (health == null || bufferDecision == null || lastAttemptFormat != streamFormat) {
+            bufferDecision = controller.bufferDecision(identity)
+            bufferSelection = Any()
+        }
+        lastAttemptFormat = streamFormat
         val decision = checkNotNull(bufferDecision)
+        val measurement = health ?: LivePlaybackHealthJournal.begin(identity, controller.stabilityMemory,
+            captionAudio != null, decision).also {
+            health = it
+            it.stabilityConnectionChanged(stabilityConnection)
+        }
+        measurement.formatSelection(format.snapshot(), decision)
         controller.checkBufferMemory(decision)
         if (automatic) measurement.retry()
         listener?.let(created::removeListener)
@@ -217,7 +255,6 @@ internal class PlayerPlaybackSession(
         var bufferAttempt: LiveBufferAttempt? = null
         val hls = measurement.newHlsAttempt()
         var startupSeekPending = false
-        val streamFormat = LiveStreamFormatHint.from(selected.streamUrl)
         measurement.setStreamFormat(streamFormat)
         val startedAt = System.nanoTime()
         var firstFrameRecorded = false
@@ -234,12 +271,11 @@ internal class PlayerPlaybackSession(
             while (true) {
                 delay(PROGRESS_SAMPLE_MS)
                 if (!ownsAttempt()) break
-                if (decision.profile() != LiveBufferProfile.NORMAL) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (now >= nextMemoryCheck) {
-                        nextMemoryCheck = now + MEMORY_CHECK_MS
-                        controller.checkBufferMemory(decision)
-                    }
+                val now = SystemClock.elapsedRealtime()
+                if (now >= nextMemoryCheck) {
+                    nextMemoryCheck = now + MEMORY_CHECK_MS
+                    if (decision.profile() != LiveBufferProfile.NORMAL) controller.checkBufferMemory(decision)
+                    if (route != null && format.updateCapabilities(capabilities())) publishFormat()
                 }
                 val position = created.currentPosition
                 val playbackAllowed = created.canPlayLive()
@@ -260,6 +296,7 @@ internal class PlayerPlaybackSession(
                     measurement.sampleBuffer(created.totalBufferedDuration, selectedBitrateKbps(created.currentTracks))
                 }
                 if (!playbackAllowed || !currentItem || !created.isPlaying) {
+                    format.interrupted()
                     previousPosition = position
                     previousVideoCounters = null
                     previousRenderedFrames = 0
@@ -289,6 +326,12 @@ internal class PlayerPlaybackSession(
                 if (position > previousPosition && outputAdvanced) {
                     measurement.observeOutput(true)
                     recovery.playbackAdvanced()
+                    if (format.progress(SystemClock.elapsedRealtime(),
+                            stabilityConnection == StabilityConnection.VALIDATED) &&
+                        memoryKey != null && capabilities() == LiveFormatCapabilities.BOTH) {
+                        format.memoryQueued(controller.formatMemory.remember(memoryKey, streamFormat))
+                        publishFormat()
+                    }
                     if (!firstProgressReported) {
                         firstProgressReported = true
                         hls.finishStartup()
@@ -354,6 +397,7 @@ internal class PlayerPlaybackSession(
                 val buffering = playbackState == Player.STATE_BUFFERING
                 val showBuffering = buffering && created.canPlayLive()
                 onBuffering(selected, showBuffering)
+                if (buffering) format.interrupted()
                 if (showBuffering && firstProgressReported) hls.bufferingOnset(
                     SystemClock.elapsedRealtime(), created.currentLiveOffset, created.duration, created.currentPosition)
                 if (showBuffering) health?.buffering(created.totalBufferedDuration, created.isLoading,
@@ -367,7 +411,10 @@ internal class PlayerPlaybackSession(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isCurrent()) measurement.resetStreamSample()
-                if (!isPlaying && isCurrent()) recovery.awaitingPlayback()
+                if (!isPlaying && isCurrent()) {
+                    format.interrupted()
+                    recovery.awaitingPlayback()
+                }
             }
 
             override fun onPositionDiscontinuity(
@@ -381,6 +428,7 @@ internal class PlayerPlaybackSession(
                         measurement.resetStreamSample()
                         measurement.resetOutputProbe()
                     } else {
+                        format.interrupted()
                         measurement.playbackSuspended()
                         recovery.resetStability()
                     }
@@ -397,7 +445,7 @@ internal class PlayerPlaybackSession(
         try {
             val attempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision, hls)
             bufferAttempt = attempt
-            controller.playUrl(selected.streamUrl, mediaId, selected.name, playWhenReady, attempt,
+            controller.playUrl(actualUrl, mediaId, selected.name, playWhenReady, attempt,
                 measurement.newTransferAttempt()) {
                 if (automatic) scope.launch {
                     if (isCurrent()) measurement.httpOpened()
@@ -432,6 +480,24 @@ internal class PlayerPlaybackSession(
         val errorOrigin = if (origin == LivePlaybackErrorOrigin.PLAYER &&
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
         ) LivePlaybackErrorOrigin.NETWORK_TIMEOUT else origin
+        val formatCause = when {
+            origin == LivePlaybackErrorOrigin.SOURCE_ENDED -> LiveFormatReason.SOURCE_ENDED
+            origin == LivePlaybackErrorOrigin.PLAYER && error.errorCode in 3001..3004 -> LiveFormatReason.CONTENT
+            origin == LivePlaybackErrorOrigin.PLAYER &&
+                error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> LiveFormatReason.BEHIND_WINDOW
+            else -> null
+        }
+        formatRun?.let { format ->
+            format.updateCapabilities(capabilities())
+            if (format.error(formatCause, decision.retryable, decision.httpStatus, decision.retryAfterMs,
+                    stabilityConnection == StabilityConnection.VALIDATED, current.canPlayLive(),
+                    SystemClock.elapsedRealtime())) {
+                formatRoute?.memoryKey(captionAudio != null)?.let { key ->
+                    controller.formatMemory.invalidate(key, format.current)
+                }
+            }
+            publishFormat()
+        }
         health?.error(
             retryAfterMs = decision.retryAfterMs,
             playbackAllowed = current.canPlayLive(),
@@ -472,6 +538,7 @@ internal class PlayerPlaybackSession(
 
     fun stop() {
         if (!started) return
+        formatRun?.permissionLost(); publishFormat()
         health?.finish(); health = null
         started = false; generation++
         networkJob?.cancel(); networkJob = null

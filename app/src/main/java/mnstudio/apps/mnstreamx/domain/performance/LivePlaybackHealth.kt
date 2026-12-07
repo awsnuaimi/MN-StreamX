@@ -20,7 +20,8 @@ data class LivePlaybackHealthSummary(
     val stabilityMemory: StabilityMemoryResult? = null,
     val bufferDecision: LiveBufferDecisionSnapshot? = null,
     val streamDetail: LiveStreamDetail? = null,
-    val hlsDetail: HlsLiveEdgeDetail? = null
+    val hlsDetail: HlsLiveEdgeDetail? = null,
+    val formatDetail: LiveFormatDetail? = null
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -64,11 +65,18 @@ internal class LivePlaybackHealthSession(
     private val stabilityIdentity: StabilityIdentity? = null,
     private val memorySink: StabilityMemorySink? = null,
     captionTap: Boolean = false,
-    private val bufferDecision: AdaptiveBufferDecision? = null
+    private var bufferDecision: AdaptiveBufferDecision? = null
 ) {
     private val stability = LiveStabilityTelemetry(nowMs)
     private val streamDetail = LiveStreamTelemetry(startedAt)
     private var hlsDetail: HlsLiveEdgeTelemetry? = null
+    private var formatDetail: LiveFormatDetail? = null
+
+    @Synchronized fun formatSelection(detail: LiveFormatDetail, decision: AdaptiveBufferDecision? = null) {
+        if (endedAt != null) return
+        formatDetail = detail
+        if (decision != null) bufferDecision = decision
+    }
     private val evidence = StabilityEvidenceCollector(captionTap, wallTimeMs)
     @Volatile private var memoryResult = StabilityMemoryResult(StabilityMemoryStatus.ACTIVE)
 
@@ -259,6 +267,7 @@ internal class LivePlaybackHealthSession(
         val key = stabilityIdentity
         val sink = memorySink
         memoryResult = StabilityMemoryResult(when {
+            formatDetail?.mixed == true -> StabilityMemoryStatus.SKIPPED
             key == null || sink == null -> StabilityMemoryStatus.UNAVAILABLE
             else -> StabilityMemoryStatus.QUEUED
         })
@@ -293,7 +302,8 @@ internal class LivePlaybackHealthSession(
             stabilityMemory = memoryResult.takeIf { stabilityIdentity != null },
             bufferDecision = bufferDecision?.snapshot(),
             streamDetail = streamDetail.snapshot(stability.transportDetail()),
-            hlsDetail = hlsDetail?.snapshot()
+            hlsDetail = hlsDetail?.snapshot(),
+            formatDetail = formatDetail
         )
     }
 
