@@ -22,6 +22,7 @@ internal class DirectLabEngine(private val folder: File,
     private val config = MarianModelConfig.read(folder)
     private val env = OrtEnvironment.getEnvironment()
     private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX, compact)
+    private var decoderBuffers: DirectDecoderBuffers? = null
 
     private class State(val index: Int, val limit: Int, val mask: OnnxTensor) : AutoCloseable {
         val history = ArrayList<Long>()
@@ -54,28 +55,27 @@ internal class DirectLabEngine(private val folder: File,
 
     private fun step(session: OrtSession, state: State, first: Boolean) {
         checkpoint(if (first) "first-token" else "cached-token", 24)
-        tensor(longArrayOf(state.history.lastOrNull() ?: config.start)).use { ids ->
-            val feed = hashMapOf<String, OnnxTensorLike>("input_ids" to ids, "encoder_attention_mask" to state.mask)
-            if (first) feed["encoder_hidden_states"] = value(state.encoded ?:
-                throw DirectEngineFailure(DirectEngineFault.ENCODER_STATE), "last_hidden_state")
-            else for (name in session.inputNames.filter { it.startsWith("past_key_values.") }) {
-                val owner = if (name.contains(".encoder.")) state.first else state.past
-                feed[name] = value(owner ?: throw DirectEngineFailure(DirectEngineFault.CACHE_STATE),
-                    name.replaceFirst("past_key_values.", "present."))
-            }
-            if (feed.keys != session.inputNames) throw DirectEngineFailure(DirectEngineFault.INPUT_SCHEMA)
-            val result = session.run(feed)
-            val old = state.past
-            if (first) state.first = result
-            state.past = result
-            if (old != null && old !== state.first) old.close()
-            val choice = MarianGreedySelection.choose(value(result, "logits").floatBuffer,
-                config.vocabulary, config.pad, config.start, state.history)
-            state.repetition.observe(choice)
-            if (state.repetition.rejected) return@use
-            val token = choice.token
-            if (token == config.eos) state.ended = true else state.history.add(token)
+        val buffers = decoderBuffers ?: DirectDecoderBuffers(env, config.vocabulary).also { decoderBuffers = it }
+        val feed = hashMapOf<String, OnnxTensorLike>("encoder_attention_mask" to state.mask)
+        if (first) feed["encoder_hidden_states"] = value(state.encoded ?:
+            throw DirectEngineFailure(DirectEngineFault.ENCODER_STATE), "last_hidden_state")
+        else for (name in session.inputNames.filter { it.startsWith("past_key_values.") }) {
+            val owner = if (name.contains(".encoder.")) state.first else state.past
+            feed[name] = value(owner ?: throw DirectEngineFailure(DirectEngineFault.CACHE_STATE),
+                name.replaceFirst("past_key_values.", "present."))
         }
+        val decoded = buffers.run(session, feed, state.history.lastOrNull() ?: config.start,
+            config.pad, config.start, state.history)
+        val result = decoded.result
+        val old = state.past
+        if (first) state.first = result
+        state.past = result
+        if (old != null && old !== state.first) old.close()
+        val choice = decoded.choice
+        state.repetition.observe(choice)
+        if (state.repetition.rejected) return
+        val token = choice.token
+        if (token == config.eos) state.ended = true else state.history.add(token)
     }
 
     fun translate(texts: List<String>, onRejected: ((Int, String) -> Unit)? = null,
@@ -144,5 +144,8 @@ internal class DirectLabEngine(private val folder: File,
         checkpoint("group-released", 0)
     }
 
-    override fun close() = codec.close()
+    override fun close() {
+        val buffers = decoderBuffers; decoderBuffers = null
+        try { buffers?.close() } finally { codec.close() }
+    }
 }

@@ -29,6 +29,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
     }
     private fun result(key: String, value: Any) = synchronized(report) { report.put(key, value); Unit }
     fun run(mode: String) {
+        result("decoder_io_policy", mnstudio.apps.mnstreamx.data.caption.direct.DirectDecoderBuffers.POLICY)
         guard.check("admission", 32)
         if (mode == "prepare") {
             kotlinx.coroutines.runBlocking { RootWeightStore.prepare(source, derived) { guard.check(it) } }
