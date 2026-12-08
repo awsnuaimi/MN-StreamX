@@ -8,6 +8,7 @@ import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPhase
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent
 import mnstudio.apps.mnstreamx.domain.performance.LiveOutputProbe
 import mnstudio.apps.mnstreamx.domain.performance.LiveReadStallPolicy
+import mnstudio.apps.mnstreamx.domain.performance.LiveWatchdogBlocker
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryState
 
 internal sealed interface PlaybackConnection {
@@ -203,16 +204,29 @@ internal class LiveRecoveryController(
 
     /** Optional shortening ONLY of the established-playback watchdog, not the retry timer.
      * Never touches startup, offline wait, CONNECTING, network handover, or server cooldown. */
-    fun considerReadStall(qualified: Boolean) {
-        if (!qualified || !active || !canRetry() || !playbackEstablished ||
-            state.phase != LiveRecoveryPhase.NONE || timer == null || retryPending ||
-            (connection as? PlaybackConnection.Online)?.validated != true) return
+    fun considerReadStall(qualified: Boolean): LiveWatchdogBlocker =
+        considerEstablishedStall(qualified, LiveRecoveryPolicyEvent.READ_STALL_WATCHDOG)
+
+    fun considerBufferIntegrity(qualified: Boolean): LiveWatchdogBlocker =
+        considerEstablishedStall(qualified, LiveRecoveryPolicyEvent.BUFFER_INTEGRITY_WATCHDOG)
+
+    private fun considerEstablishedStall(qualified: Boolean, event: LiveRecoveryPolicyEvent): LiveWatchdogBlocker {
+        if (!qualified) return LiveWatchdogBlocker.NOT_QUALIFIED
+        if (!active) return LiveWatchdogBlocker.NOT_ACTIVE
+        if (!canRetry()) return LiveWatchdogBlocker.PERMISSION
+        if (!playbackEstablished) return LiveWatchdogBlocker.NOT_ESTABLISHED
+        if (state.phase != LiveRecoveryPhase.NONE) return LiveWatchdogBlocker.RECOVERY_PHASE
+        if (timer == null) return LiveWatchdogBlocker.NO_TIMER
+        if (retryPending) return LiveWatchdogBlocker.RETRY_PENDING
+        if ((connection as? PlaybackConnection.Online)?.validated != true) return LiveWatchdogBlocker.NETWORK
         val now = nowMs()
-        val since = establishedStallSinceMs ?: return
-        if (now < retryNotBeforeMs || now - since < LiveReadStallPolicy.MIN_STALL_MS ||
-            timerDeadlineMs <= now + 1L) return
+        val since = establishedStallSinceMs ?: return LiveWatchdogBlocker.NO_STALL_CLOCK
+        if (now < retryNotBeforeMs) return LiveWatchdogBlocker.SERVER_WAIT
+        if (now - since < LiveReadStallPolicy.MIN_STALL_MS) return LiveWatchdogBlocker.STALL_AGE
+        if (timerDeadlineMs <= now + 1L) return LiveWatchdogBlocker.DEADLINE
         watchForProgress(1L)
-        onPolicyEvent(LiveRecoveryPolicyEvent.READ_STALL_WATCHDOG)
+        onPolicyEvent(event)
+        return LiveWatchdogBlocker.EARLY_REQUESTED
     }
 
     /** Only playback progress can complete an attempt. Media3 can report READY before playback. */

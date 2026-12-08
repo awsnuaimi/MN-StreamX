@@ -30,7 +30,10 @@ internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepos
     override suspend fun probe(source: AppSettings,onCheck: (DiagnosticCheck) -> Unit) = probe.run(source,onCheck)
     override suspend fun export(snapshot: DiagnosticSnapshot, source: DiagnosticSource, sourceKey: String?,
         checks: List<DiagnosticCheck>, events: List<DiagnosticEvent>, language: HomeLanguage) = withContext(Dispatchers.IO) {
-        reports.write(ResidentTrialReport.build(withMeasurements(snapshot), source,sourceKey,checks,events,language))
+        reports.write(ResidentTrialReport.build(withMeasurements(snapshot).copy(
+            formatAudit = DeviceLiveFormatMemory.forApp(app).snapshot(),
+            appStorage = AppStorageScanner.scan(app.applicationInfo.dataDir.let { File(it).toPath() })
+        ), source,sourceKey,checks,events,language))
     }
 
     private suspend fun withMeasurements(snapshot: DiagnosticSnapshot) = snapshot.copy(

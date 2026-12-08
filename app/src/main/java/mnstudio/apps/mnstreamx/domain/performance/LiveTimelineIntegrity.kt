@@ -7,6 +7,13 @@ internal object LiveTimelineIntegrity {
     fun suspicious(bufferMs: Long) = bufferMs > PLAUSIBILITY_LIMIT_MS
 }
 
+enum class LiveWatchdogBlocker {
+    QUALIFIED, FORMAT, NOT_BUFFERING, NOT_LOADING, BUFFER, NO_LOAD_SAMPLE, STALE_LOAD_SAMPLE,
+    LOAD_STOPPED, ALLOCATION, LOAD_BUFFER, NO_TRANSPORT, NO_BODY, READ_COUNT, READ_AGE, DATA_GAP,
+    NOT_QUALIFIED, NOT_ACTIVE, PERMISSION, NOT_ESTABLISHED, RECOVERY_PHASE, NO_TIMER,
+    RETRY_PENDING, NETWORK, NO_STALL_CLOCK, SERVER_WAIT, STALL_AGE, DEADLINE, EARLY_REQUESTED
+}
+
 /** A bounded fast-watchdog candidate. A callback gap alone is never sufficient.
  * TS only (URL hint); require a real outstanding read and a fresh positive load decision.
  * Unknown/stale measurements keep the original watchdog. The controller also checks
@@ -18,13 +25,27 @@ internal object LiveReadStallPolicy {
 
     fun qualifies(format: LiveStreamFormatHint, buffering: Boolean, loading: Boolean,
         bufferMs: Long, nowMs: Long, load: LiveLoadObservation?, transport: LiveTransportDetail?): Boolean {
-        if (format != LiveStreamFormatHint.TS || !buffering || !loading || bufferMs !in 0L..1_000L) return false
-        val decision = load ?: return false
-        val read = transport ?: return false
-        return nowMs - decision.atMs in 0L..2_500L && decision.shouldLoad &&
-            decision.allocatedBytes in 0 until TARGET_BYTES &&
-            decision.bufferedMs?.let { it in 0L..2_000L } == true &&
-            read.bodyActive && read.pendingReads == 1 && read.pendingReadMs >= MIN_PENDING_READ_MS &&
-            read.openGapMs >= MIN_PENDING_READ_MS
+        return blocker(format, buffering, loading, bufferMs, nowMs, load, transport) == LiveWatchdogBlocker.QUALIFIED
+    }
+
+    fun blocker(format: LiveStreamFormatHint, buffering: Boolean, loading: Boolean,
+        bufferMs: Long, nowMs: Long, load: LiveLoadObservation?, transport: LiveTransportDetail?): LiveWatchdogBlocker {
+        return when {
+            format != LiveStreamFormatHint.TS -> LiveWatchdogBlocker.FORMAT
+            !buffering -> LiveWatchdogBlocker.NOT_BUFFERING
+            !loading -> LiveWatchdogBlocker.NOT_LOADING
+            bufferMs !in 0L..1_000L -> LiveWatchdogBlocker.BUFFER
+            load == null -> LiveWatchdogBlocker.NO_LOAD_SAMPLE
+            transport == null -> LiveWatchdogBlocker.NO_TRANSPORT
+            nowMs - load.atMs !in 0L..2_500L -> LiveWatchdogBlocker.STALE_LOAD_SAMPLE
+            !load.shouldLoad -> LiveWatchdogBlocker.LOAD_STOPPED
+            load.allocatedBytes !in 0 until TARGET_BYTES -> LiveWatchdogBlocker.ALLOCATION
+            load.bufferedMs?.let { it in 0L..2_000L } != true -> LiveWatchdogBlocker.LOAD_BUFFER
+            !transport.bodyActive -> LiveWatchdogBlocker.NO_BODY
+            transport.pendingReads != 1 -> LiveWatchdogBlocker.READ_COUNT
+            transport.pendingReadMs < MIN_PENDING_READ_MS -> LiveWatchdogBlocker.READ_AGE
+            transport.openGapMs < MIN_PENDING_READ_MS -> LiveWatchdogBlocker.DATA_GAP
+            else -> LiveWatchdogBlocker.QUALIFIED
+        }
     }
 }

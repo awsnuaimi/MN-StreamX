@@ -17,12 +17,42 @@ object DiagnosticReport {
         val text = DiagnosticText(language)
         // Take one caption snapshot even if the portable report needs fewer live incident details.
         val captionMeasurements = CaptionDiagnosticJournal.snapshot()
-        fun currentReport(detailLimit: Int) = buildString {
+        fun currentReport(detailLimit: Int, auditLimit: Int = 16) = buildString {
             appendLine("MN StreamX — ${text.title()}")
             appendLine(text.privacy());appendLine(text.sessionNote());appendLine()
             appendLine(text.device())
             DiagnosticSummary.rows(snapshot,text).forEach { (name,value) -> appendLine("$name: $value") }
             appendLine("${text.current()}: ${source.name}");appendLine()
+            appendLine("LIVE_STABILITY_SCHEMA | S5.2 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
+            appendLine(text.text("S5.2: الارتباط الزمني ليس سبباً مثبتاً؛ الاستعادة المبكرة لا تغير قيم المخزن أو حدود التحميل.",
+                "S5.2: temporal correlation is not proof of cause; early recovery does not change buffer values or loading limits.",
+                "S5.2: Zeitlicher Zusammenhang ist kein Ursachennachweis; frühe Wiederherstellung ändert weder Pufferwerte noch Ladegrenzen."))
+            snapshot.appStorage?.let { storage ->
+                appendLine(text.text("S5.1: أحجام الملفات المنطقية الخاصة بالتطبيق؛ لا تشمل APK أو التخزين الخارجي، والنتيجة قد تكون جزئية.",
+                    "S5.1: logical private app file sizes; excludes APK and external storage; scan may be partial.",
+                    "S5.1: logische private App-Dateigrößen; ohne APK und externen Speicher; Scan kann unvollständig sein."))
+                appendLine("APP_STORAGE_BREAKDOWN | entries=${storage.entries} | partial=${storage.partial} | " +
+                    storage.bytes.entries.joinToString(" | ") { "${it.key.name.lowercase(java.util.Locale.ROOT)}_bytes=${it.value}" })
+                appendLine()
+            }
+            snapshot.formatAudit?.let { audit ->
+                appendLine(text.text("S5.1: أحدث قرارات الصيغة، وقد تخص جلسة سابقة. OUTPUT_RESUMED أول تقدم فقط؛ VERIFIED تحقق بالقراءة بعد الكتابة، لا ضمان لاستمرار الحفظ عند فقد الطاقة.",
+                    "S5.1: latest format decisions, possibly from earlier sessions. OUTPUT_RESUMED is first progress only; VERIFIED means read-back matched, not a power-loss guarantee.",
+                    "S5.1: letzte Formatentscheidungen, ggf. aus früheren Sitzungen. OUTPUT_RESUMED ist erster Fortschritt; VERIFIED bedeutet erfolgreiche Rückleseprüfung, keine Stromausfallgarantie."))
+                appendLine("LIVE_FORMAT_MEMORY_READ | initial=${audit.memoryRead} | hits=${audit.hits} | misses=${audit.misses} | expired=${audit.expired} | loading=${audit.loading}")
+                appendLine("LIVE_FORMAT_HISTORY | read=${audit.historyRead} | last_write=${audit.historyWrite ?: "-"} | retained=${audit.events.size} | shown=${audit.events.size.coerceAtMost(auditLimit)} | memory_rejected=${audit.memoryRejected} | history_rejected=${audit.historyRejected}")
+                audit.events.take(auditLimit).forEach { e ->
+                    val marker = when (e.kind) {
+                        mnstudio.apps.mnstreamx.domain.performance.FormatAuditKind.MEMORY_WRITE,
+                        mnstudio.apps.mnstreamx.domain.performance.FormatAuditKind.MEMORY_INVALIDATE -> "LIVE_FORMAT_MEMORY_WRITE"
+                        mnstudio.apps.mnstreamx.domain.performance.FormatAuditKind.BLOCKED -> "LIVE_FORMAT_SWITCH_BLOCKER"
+                        mnstudio.apps.mnstreamx.domain.performance.FormatAuditKind.ERROR -> "LIVE_FORMAT_ERROR_DECISION"
+                        else -> "LIVE_FORMAT_SWITCH_OUTCOME"
+                    }
+                    appendLine("  $marker | kind=${e.kind} | at=${e.atMs.reportTime()} | from=${e.from} | to=${e.to} | reason=${e.reason ?: "-"} | blocker=${e.blocker} | code=${e.code} | trial_at=${e.trialAtMs.takeIf { it > 0 }?.reportTime() ?: "-"} | disk=${e.disk ?: "-"} | eligible=${e.eligibleErrors} | pending=${e.pending ?: "-"} | HTTP=${e.httpStatus ?: "-"} | retryable=${e.retryable ?: "-"}")
+                }
+                appendLine()
+            }
             snapshot.images?.let { images ->
                 appendLine(ImageDiagnosticReport.title(text));appendLine(ImageDiagnosticReport.note(text))
                 ImageDiagnosticReport.rows(images,text).forEach { (name,value) -> appendLine("$name: $value") }
@@ -106,6 +136,12 @@ object DiagnosticReport {
                         appendLine("  LIVE_FORMAT_SELECTION | original=${f.original} | initial=${f.initial} | current=${f.current} | reason=${f.reason} | mixed=${f.mixed}")
                         appendLine("  LIVE_FORMAT_FALLBACK | switches=${f.switches} | eligible_errors=${f.eligibleErrors} | pending=${f.pending ?: "-"} | blocker=${f.blocker}")
                         appendLine("  LIVE_FORMAT_MEMORY | learned_queued=${f.learned}")
+                        val h = item.hlsDetail
+                        appendLine("  LIVE_FORMAT_VALIDATION | output_confirmed=${item.formatOutputConfirmed} | hls_manifest=${h?.confirmed ?: false} | hls_live=${h?.live ?: false} | hls_media_completed=${h?.mediaLoads ?: 0}")
+                    }
+                    appendLine("  LIVE_BUFFER_INTEGRITY_GUARD | correlated_onsets=${item.integrityCorrelatedOnsets} | correlation_max_ms=${item.integrityCorrelationMaxMs} | qualified_samples=${item.integrityQualifiedSamples} | early_requests=${item.integrityEarlyRequests}")
+                    if (item.watchdogBlockers.isNotEmpty()) {
+                        appendLine("  LIVE_WATCHDOG_BLOCKER | " + item.watchdogBlockers.entries.joinToString(" | ") { "${it.key}=${it.value}" })
                     }
                     item.stability?.let { stable ->
                         appendLine("  LIVE_OUTPUT_PROBE | cleared=${stable.clearedSuspects.coerceIn(0, 1_000_000)} | confirmed=${stable.confirmedOutputStalls.coerceIn(0, 1_000_000)}")
@@ -189,6 +225,10 @@ object DiagnosticReport {
         for (limit in listOf(3, 1, 0)) {
             if (result.utf8Size() <= MAX_BYTES) break
             result = currentReport(limit)
+        }
+        for (limit in listOf(8, 4, 0)) {
+            if (result.utf8Size() <= MAX_BYTES) break
+            result = currentReport(0, limit)
         }
         val availableBytes = MAX_BYTES - result.utf8Size()
         if (availableBytes < 0) {

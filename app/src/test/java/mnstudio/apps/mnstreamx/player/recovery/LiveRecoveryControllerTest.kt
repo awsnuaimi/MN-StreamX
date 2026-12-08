@@ -691,4 +691,30 @@ class LiveRecoveryControllerTest {
         advanceTimeBy(40_000); runCurrent(); assertEquals(0, h.timeouts); assertEquals(0, h.attempts)
         h.controller.close()
     }
+
+    @Test fun integrityRecoveryUsesExistingEstablishedTimerAndCanBeCancelled() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(9_999); runCurrent()
+        assertEquals(mnstudio.apps.mnstreamx.domain.performance.LiveWatchdogBlocker.STALL_AGE,
+            h.controller.considerBufferIntegrity(true))
+        advanceTimeBy(1); runCurrent()
+        assertEquals(mnstudio.apps.mnstreamx.domain.performance.LiveWatchdogBlocker.EARLY_REQUESTED,
+            h.controller.considerBufferIntegrity(true))
+        h.controller.playbackAdvanced()
+        advanceTimeBy(20_000); runCurrent(); assertEquals(0, h.timeouts)
+        h.controller.close()
+    }
+
+    @Test fun integrityRecoveryDoesNotBypassServerWaitOrPermission() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced()
+        h.controller.error(true, retryAfterMs = 30_000)
+        advanceTimeBy(10_000); runCurrent()
+        assertFalse(h.controller.considerBufferIntegrity(true) ==
+            mnstudio.apps.mnstreamx.domain.performance.LiveWatchdogBlocker.EARLY_REQUESTED)
+        h.allowed = false; h.controller.playbackPermissionChanged()
+        advanceTimeBy(40_000); runCurrent(); assertEquals(0, h.attempts)
+        h.controller.close()
+    }
 }

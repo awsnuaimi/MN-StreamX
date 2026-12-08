@@ -21,7 +21,13 @@ data class LivePlaybackHealthSummary(
     val bufferDecision: LiveBufferDecisionSnapshot? = null,
     val streamDetail: LiveStreamDetail? = null,
     val hlsDetail: HlsLiveEdgeDetail? = null,
-    val formatDetail: LiveFormatDetail? = null
+    val formatDetail: LiveFormatDetail? = null,
+    val watchdogBlockers: Map<LiveWatchdogBlocker, Int> = emptyMap(),
+    val integrityCorrelatedOnsets: Int = 0,
+    val integrityCorrelationMaxMs: Long = 0,
+    val integrityQualifiedSamples: Int = 0,
+    val integrityEarlyRequests: Int = 0,
+    val formatOutputConfirmed: Boolean = false
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -71,6 +77,28 @@ internal class LivePlaybackHealthSession(
     private val streamDetail = LiveStreamTelemetry(startedAt)
     private var hlsDetail: HlsLiveEdgeTelemetry? = null
     private var formatDetail: LiveFormatDetail? = null
+    private val watchdogBlockers = linkedMapOf<LiveWatchdogBlocker, Int>()
+    private var integrityCorrelatedOnsets = 0
+    private var integrityCorrelationMaxMs = 0L
+    private var integrityQualifiedSamples = 0
+    private var integrityEarlyRequests = 0
+    private var formatOutputConfirmed = false
+
+    @Synchronized fun integritySample(sample: LiveBufferIntegrityGuard.Sample) {
+        if (endedAt != null) return
+        sample.correlationMs?.let {
+            integrityCorrelatedOnsets = (integrityCorrelatedOnsets + 1).coerceAtMost(1_000_000)
+            integrityCorrelationMaxMs = maxOf(integrityCorrelationMaxMs, it)
+        }
+        if (sample.qualified) integrityQualifiedSamples = (integrityQualifiedSamples + 1).coerceAtMost(1_000_000)
+    }
+
+    @Synchronized fun formatOutputProgress() { if (endedAt == null) formatOutputConfirmed = true }
+
+    @Synchronized fun watchdogSample(blocker: LiveWatchdogBlocker) {
+        if (endedAt != null) return
+        watchdogBlockers[blocker] = ((watchdogBlockers[blocker] ?: 0) + 1).coerceAtMost(1_000_000)
+    }
 
     @Synchronized fun formatSelection(detail: LiveFormatDetail, decision: AdaptiveBufferDecision? = null) {
         if (endedAt != null) return
@@ -104,6 +132,7 @@ internal class LivePlaybackHealthSession(
 
     @Synchronized fun newHlsAttempt(): HlsLiveEdgeTelemetry {
         hlsDetail?.close()
+        formatOutputConfirmed = false
         return HlsLiveEdgeTelemetry().also {
             if (endedAt == null) hlsDetail = it else it.close()
         }
@@ -202,7 +231,11 @@ internal class LivePlaybackHealthSession(
     }
 
     @Synchronized fun recoveryPolicy(event: mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent) {
-        if (endedAt == null) streamDetail.policy(event)
+        if (endedAt != null) return
+        if (event == mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent.BUFFER_INTEGRITY_WATCHDOG) {
+            integrityEarlyRequests = (integrityEarlyRequests + 1).coerceAtMost(1_000_000)
+        }
+        streamDetail.policy(event)
     }
 
     @Synchronized fun recoveryChanged(phase: LiveRecoveryPhase) {
@@ -303,7 +336,10 @@ internal class LivePlaybackHealthSession(
             bufferDecision = bufferDecision?.snapshot(),
             streamDetail = streamDetail.snapshot(stability.transportDetail()),
             hlsDetail = hlsDetail?.snapshot(),
-            formatDetail = formatDetail
+            formatDetail = formatDetail, watchdogBlockers = watchdogBlockers.toMap(),
+            integrityCorrelatedOnsets = integrityCorrelatedOnsets, integrityCorrelationMaxMs = integrityCorrelationMaxMs,
+            integrityQualifiedSamples = integrityQualifiedSamples, integrityEarlyRequests = integrityEarlyRequests,
+            formatOutputConfirmed = formatOutputConfirmed
         )
     }
 
