@@ -33,5 +33,7 @@ data class DiagnosticSnapshot(
     val residentTrialArmed: Boolean? = null,
     val residentActivation: mnstudio.apps.mnstreamx.domain.caption.ResidentActivationSnapshot? = null,
     val formatAudit: mnstudio.apps.mnstreamx.domain.performance.FormatAuditSnapshot? = null,
-    val appStorage: AppStorageBreakdown? = null
+    val appStorage: AppStorageBreakdown? = null,
+    val liveSettings: mnstudio.apps.mnstreamx.domain.performance.LiveStabilityPreferences? = null,
+    val runtimeFaults: List<LiveRuntimeFault> = emptyList()
 )

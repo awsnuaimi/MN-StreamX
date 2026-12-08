@@ -27,7 +27,8 @@ data class LivePlaybackHealthSummary(
     val integrityCorrelationMaxMs: Long = 0,
     val integrityQualifiedSamples: Int = 0,
     val integrityEarlyRequests: Int = 0,
-    val formatOutputConfirmed: Boolean = false
+    val formatOutputConfirmed: Boolean = false,
+    val preferences: LiveStabilityPreferences? = null
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -77,6 +78,8 @@ internal class LivePlaybackHealthSession(
     private val streamDetail = LiveStreamTelemetry(startedAt)
     private var hlsDetail: HlsLiveEdgeTelemetry? = null
     private var formatDetail: LiveFormatDetail? = null
+    private var preferences: LiveStabilityPreferences? = null
+    @Synchronized fun stabilityPreferences(value: LiveStabilityPreferences) { if (endedAt == null) preferences = value }
     private val watchdogBlockers = linkedMapOf<LiveWatchdogBlocker, Int>()
     private var integrityCorrelatedOnsets = 0
     private var integrityCorrelationMaxMs = 0L
@@ -339,7 +342,7 @@ internal class LivePlaybackHealthSession(
             formatDetail = formatDetail, watchdogBlockers = watchdogBlockers.toMap(),
             integrityCorrelatedOnsets = integrityCorrelatedOnsets, integrityCorrelationMaxMs = integrityCorrelationMaxMs,
             integrityQualifiedSamples = integrityQualifiedSamples, integrityEarlyRequests = integrityEarlyRequests,
-            formatOutputConfirmed = formatOutputConfirmed
+            formatOutputConfirmed = formatOutputConfirmed, preferences = preferences
         )
     }
 

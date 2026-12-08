@@ -13,6 +13,7 @@ class IptvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         if (Application.getProcessName() in setOf("$packageName:direct_lab", "$packageName:caption_root_lab")) return
+        mnstudio.apps.mnstreamx.data.datastore.DeviceLiveStabilitySettings.warm(this)
         LivePlaybackHealthJournal.attachHistory(DeviceLivePlaybackHistory.forApp(this))
     }
 

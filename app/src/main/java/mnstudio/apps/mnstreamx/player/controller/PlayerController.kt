@@ -14,15 +14,20 @@ import androidx.media3.exoplayer.ExoPlayer
 class PlayerController(context: Context) {
     private val appContext = context.applicationContext
     private val manager = ExoPlayerManager(appContext)
+    private val stabilitySettings = mnstudio.apps.mnstreamx.data.datastore.DeviceLiveStabilitySettings.forApp(appContext)
+    internal fun stabilityPreferences() = try { stabilitySettings.read() } catch (_: RuntimeException) {
+        mnstudio.apps.mnstreamx.domain.performance.LiveStabilityPreferences()
+    }
     // Starts the existing IO worker early, without blocking player initialization.
     internal val stabilityMemory = mnstudio.apps.mnstreamx.data.diagnostics.DeviceStabilityMemory.forApp(appContext)
     internal val formatMemory = mnstudio.apps.mnstreamx.data.diagnostics.DeviceLiveFormatMemory.forApp(appContext)
     private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
 
-    internal fun bufferDecision(identity: StabilityIdentity?): AdaptiveBufferDecision {
+    internal fun bufferDecision(identity: StabilityIdentity?, manual: LiveBufferProfile? = null): AdaptiveBufferDecision {
         val learned = identity?.let(stabilityMemory::lookup)
-        val adaptive = learned?.recommendation in setOf(StabilityRecommendation.HIGH, StabilityRecommendation.MAXIMUM)
-        return AdaptiveBufferDecision.select(identity != null, learned, if (adaptive) resources() else null)
+        val adaptive = if (manual != null) manual != LiveBufferProfile.NORMAL else
+            learned?.recommendation in setOf(StabilityRecommendation.HIGH, StabilityRecommendation.MAXIMUM)
+        return AdaptiveBufferDecision.select(identity != null, learned, if (adaptive) resources() else null, manual)
     }
 
     internal fun checkBufferMemory(decision: AdaptiveBufferDecision) {

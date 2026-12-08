@@ -1,7 +1,7 @@
 package mnstudio.apps.mnstreamx.domain.performance
 
-enum class LiveFormatReason { ORIGINAL, LEARNED, CONTENT, SOURCE_ENDED, BEHIND_WINDOW, CAPABILITY_LOST }
-enum class LiveFormatBlock { NONE, NO_PERMISSION, NETWORK, COOLDOWN, LIMIT, NON_ELIGIBLE }
+enum class LiveFormatReason { ORIGINAL, LEARNED, CONTENT, SOURCE_ENDED, BEHIND_WINDOW, CAPABILITY_LOST, MANUAL }
+enum class LiveFormatBlock { NONE, NO_PERMISSION, NETWORK, COOLDOWN, LIMIT, NON_ELIGIBLE, DISABLED }
 
 /** Report contains enums/counts only; no route, credential or identity. Mixed selections are not S2 training data. */
 data class LiveFormatDetail(
@@ -21,14 +21,20 @@ data class LiveFormatDetail(
 internal class LiveFormatPolicy(
     private val original: LiveStreamFormatHint,
     capabilities: LiveFormatCapabilities,
-    preferred: LiveStreamFormatHint?
+    preferred: LiveStreamFormatHint?,
+    private val manual: LiveStreamFormatHint? = null,
+    private val fallbackEnabled: Boolean = true
 ) {
     private var caps = capabilities
-    private val initial = preferred?.takeIf { capabilities == LiveFormatCapabilities.BOTH &&
+    private val initial = (manual ?: preferred)?.takeIf { capabilities == LiveFormatCapabilities.BOTH &&
         original.isSwitchable() && it.isSwitchable() } ?: original
     var current = initial
         private set
-    private var reason = if (initial != original) LiveFormatReason.LEARNED else LiveFormatReason.ORIGINAL
+    private var reason = when {
+        manual != null && capabilities == LiveFormatCapabilities.BOTH && original.isSwitchable() && manual.isSwitchable() -> LiveFormatReason.MANUAL
+        initial != original -> LiveFormatReason.LEARNED
+        else -> LiveFormatReason.ORIGINAL
+    }
     private var switches = 0
     private var trialLocked = false
     private var eligibleErrors = 0
@@ -36,7 +42,8 @@ internal class LiveFormatPolicy(
     private var lastErrorAt: Long? = null
     private var count = 0
     private var pending: LiveFormatReason? = null
-    private var blocker = LiveFormatBlock.NONE
+    private var blocker = if (manual != null && manual != original && initial != manual)
+        LiveFormatBlock.NO_PERMISSION else LiveFormatBlock.NONE
     private var cleanSince: Long? = null
     private var lastProgress: Long? = null
     private var learned = false
@@ -56,6 +63,7 @@ internal class LiveFormatPolicy(
         val request = pending
         if (automatic && request != null) {
             blocker = when {
+                !fallbackEnabled -> LiveFormatBlock.DISABLED
                 caps != LiveFormatCapabilities.BOTH || !current.isSwitchable() -> LiveFormatBlock.NO_PERMISSION
                 !validated -> LiveFormatBlock.NETWORK
                 trialLocked -> LiveFormatBlock.LIMIT
@@ -92,6 +100,7 @@ internal class LiveFormatPolicy(
         lastReason = cause; lastErrorAt = now
         if (count < 2) return false
         blocker = when {
+            !fallbackEnabled -> LiveFormatBlock.DISABLED
             caps != LiveFormatCapabilities.BOTH -> LiveFormatBlock.NO_PERMISSION
             trialLocked -> LiveFormatBlock.LIMIT
             else -> { pending = cause; LiveFormatBlock.NONE }
@@ -119,7 +128,7 @@ internal class LiveFormatPolicy(
         if (now - (cleanSince ?: now) < CLEAN_MS) return false
         // Keep recent failures inside the five-minute window, even after two clean minutes.
         if (lastErrorAt?.let { now - it !in 0..ERROR_WINDOW_MS } == true) resetErrors()
-        if (learnedAttempt || caps != LiveFormatCapabilities.BOTH || !current.isSwitchable()) return false
+        if (manual != null || learnedAttempt || caps != LiveFormatCapabilities.BOTH || !current.isSwitchable()) return false
         learnedAttempt = true
         return true
     }

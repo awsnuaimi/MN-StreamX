@@ -25,7 +25,8 @@ internal class LiveRecoveryController(
     private val onTimeout: () -> Unit,
     private val canRetry: () -> Boolean,
     private val nowMs: () -> Long,
-    private val onPolicyEvent: (LiveRecoveryPolicyEvent) -> Unit = {}
+    private val onPolicyEvent: (LiveRecoveryPolicyEvent) -> Unit = {},
+    private val autoReconnect: () -> Boolean = { true }
 ) {
     private var active = false
     var playbackEstablished = false
@@ -103,8 +104,8 @@ internal class LiveRecoveryController(
         if (!active) return
         cancelTimers()
         pendingRetryAtMs = null
-        retryPending = retryable
-        if (retryable) {
+        retryPending = retryable && autoReconnect()
+        if (retryPending) {
             val now = nowMs()
             retryNotBeforeMs = maxOf(retryNotBeforeMs, now + retryAfterMs.coerceIn(0L, Long.MAX_VALUE - now))
             // One expedited fresh-source attempt per recovery epoch. Never bypass a server cooldown,
@@ -131,12 +132,12 @@ internal class LiveRecoveryController(
         val previous = connection
         if (value == previous) return
         connection = value
-        if (!active || !canRetry()) return
+        if (!active || !canRetry() || !autoReconnect()) return
 
         when (value) {
             PlaybackConnection.Offline -> {
                 resetStability()
-                if (state.isRecovering || timer != null) {
+                if (autoReconnect() && (state.isRecovering || timer != null)) {
                     waitForNetwork()
                 }
             }
@@ -165,7 +166,7 @@ internal class LiveRecoveryController(
     }
 
     fun waitIfOffline(): Boolean {
-        if (!active || !canRetry() || connection != PlaybackConnection.Offline) return false
+        if (!active || !autoReconnect() || !canRetry() || connection != PlaybackConnection.Offline) return false
         waitForNetwork()
         return true
     }
@@ -213,7 +214,7 @@ internal class LiveRecoveryController(
     private fun considerEstablishedStall(qualified: Boolean, event: LiveRecoveryPolicyEvent): LiveWatchdogBlocker {
         if (!qualified) return LiveWatchdogBlocker.NOT_QUALIFIED
         if (!active) return LiveWatchdogBlocker.NOT_ACTIVE
-        if (!canRetry()) return LiveWatchdogBlocker.PERMISSION
+        if (!canRetry() || !autoReconnect()) return LiveWatchdogBlocker.PERMISSION
         if (!playbackEstablished) return LiveWatchdogBlocker.NOT_ESTABLISHED
         if (state.phase != LiveRecoveryPhase.NONE) return LiveWatchdogBlocker.RECOVERY_PHASE
         if (timer == null) return LiveWatchdogBlocker.NO_TIMER

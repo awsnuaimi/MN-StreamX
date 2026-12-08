@@ -68,6 +68,7 @@ internal class PlayerPlaybackSession(
     var player by mutableStateOf<ExoPlayer?>(null)
         private set
     private var channel = initialChannel
+    private var playbackPreferences = controller.stabilityPreferences()
     private var bufferSelection = Any()
     private var formatRoute = XtreamLiveRoute.parse(initialChannel.streamUrl, initialChannel.id)
     private var formatRun: LiveFormatPolicy? = null
@@ -131,7 +132,8 @@ internal class PlayerPlaybackSession(
         },
         canRetry = { started && isSelected(channel) && player?.canPlayLive() == true },
         nowMs = SystemClock::elapsedRealtime,
-        onPolicyEvent = { event -> health?.recoveryPolicy(event) }
+        onPolicyEvent = { event -> health?.recoveryPolicy(event) },
+        autoReconnect = { playbackPreferences.reconnect }
     )
 
     private var captionAudio: mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap? = null
@@ -162,6 +164,7 @@ internal class PlayerPlaybackSession(
         recovery.reset()
         health?.finish(); health = null
         channel = selected; retryToken = retry
+        playbackPreferences = controller.stabilityPreferences()
         formatRoute = XtreamLiveRoute.parse(selected.streamUrl, selected.id)
         formatRun = null; lastAttemptFormat = null; auditLastStarted = null
         bufferSelection = Any()
@@ -243,8 +246,10 @@ internal class PlayerPlaybackSession(
         val originalFormat = LiveStreamFormatHint.from(channel.streamUrl)
         val allowedFormats = capabilities()
         val memoryKey = route?.memoryKey(captionAudio != null)
+        val manualFormat = playbackPreferences.format.preferredFormat()
         val format = formatRun ?: LiveFormatPolicy(originalFormat, allowedFormats,
-            memoryKey?.let(controller.formatMemory::lookup)).also { formatRun = it }
+            if (manualFormat == null) memoryKey?.let(controller.formatMemory::lookup) else null,
+            manual = manualFormat, fallbackEnabled = playbackPreferences.canFallback).also { formatRun = it }
         val beforeFormat = format.snapshot()
         val streamFormat = format.prepare(allowedFormats, automatic,
             stabilityConnection == StabilityConnection.VALIDATED && created.canPlayLive()) {
@@ -257,7 +262,7 @@ internal class PlayerPlaybackSession(
             else checkNotNull(route?.url(streamFormat))
         val identity = StabilityIdentity.from(actualUrl, channel.id, captionAudio != null)
         if (health == null || bufferDecision == null || lastAttemptFormat != streamFormat) {
-            bufferDecision = controller.bufferDecision(identity)
+            bufferDecision = controller.bufferDecision(identity, playbackPreferences.buffer.manualProfile())
             bufferSelection = Any()
         }
         lastAttemptFormat = streamFormat
@@ -267,6 +272,7 @@ internal class PlayerPlaybackSession(
             health = it
             it.stabilityConnectionChanged(stabilityConnection)
         }
+        measurement.stabilityPreferences(playbackPreferences)
         measurement.formatSelection(format.snapshot(), decision)
         controller.checkBufferMemory(decision)
         if (automatic) measurement.retry()
@@ -532,6 +538,9 @@ internal class PlayerPlaybackSession(
     private fun failed(error: PlaybackException, origin: LivePlaybackErrorOrigin = LivePlaybackErrorOrigin.PLAYER) {
         val current = player ?: return
         if (!started || !isSelected(channel)) return
+        if (origin == LivePlaybackErrorOrigin.PLAYER) {
+            mnstudio.apps.mnstreamx.player.LiveRuntimeFaultRecorder.record(error, current)
+        }
         val decision = LiveRecoveryErrors.classify(error, hasPlayedOrRetried = recovery.hasPlayedOrRetried)
         val errorOrigin = if (origin == LivePlaybackErrorOrigin.PLAYER &&
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT

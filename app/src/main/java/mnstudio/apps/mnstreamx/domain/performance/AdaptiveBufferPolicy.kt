@@ -10,7 +10,7 @@ enum class LiveBufferProfile(val startMs: Int, val minMs: Int, val maxMs: Int,
 
 enum class BufferDecisionReason {
     UNIDENTIFIED, MEMORY_LOADING, NO_EVIDENCE, LEARNED_NORMAL, LEARNED_WEAK, RESOURCE_GUARD,
-    NO_RECORD, EXPIRED, CLOCK_ROLLBACK, INSUFFICIENT_EVIDENCE, INCONCLUSIVE_SCORE
+    NO_RECORD, EXPIRED, CLOCK_ROLLBACK, INSUFFICIENT_EVIDENCE, INCONCLUSIVE_SCORE, MANUAL
 }
 
 enum class BufferResourceBlocker { UNAVAILABLE, SYSTEM_LOW, AVAILABLE_RAM, HEAP_HEADROOM }
@@ -48,13 +48,15 @@ internal class AdaptiveBufferDecision private constructor(initial: LiveBufferDec
     }
 
     companion object {
-        fun select(identified: Boolean, learned: StabilityMemoryResult?, resources: BufferResources?): AdaptiveBufferDecision {
-            val requested = when (learned?.recommendation) {
+        fun select(identified: Boolean, learned: StabilityMemoryResult?, resources: BufferResources?,
+            manual: LiveBufferProfile? = null): AdaptiveBufferDecision {
+            val requested = manual ?: when (learned?.recommendation) {
                 StabilityRecommendation.HIGH -> LiveBufferProfile.HIGH
                 StabilityRecommendation.MAXIMUM -> LiveBufferProfile.MAXIMUM
                 else -> LiveBufferProfile.NORMAL
             }
             val reason = when {
+                manual != null -> BufferDecisionReason.MANUAL
                 !identified -> BufferDecisionReason.UNIDENTIFIED
                 learned == null -> BufferDecisionReason.MEMORY_LOADING
                 learned.recommendation == StabilityRecommendation.UNKNOWN -> when (learned.lookupReason) {
@@ -68,7 +70,7 @@ internal class AdaptiveBufferDecision private constructor(initial: LiveBufferDec
                 requested == LiveBufferProfile.NORMAL -> BufferDecisionReason.LEARNED_NORMAL
                 else -> BufferDecisionReason.LEARNED_WEAK
             }
-            val chosen = if (identified) requested else LiveBufferProfile.NORMAL
+            val chosen = if (identified || manual != null) requested else LiveBufferProfile.NORMAL
             val blocked = chosen != LiveBufferProfile.NORMAL && resources?.allowsAdaptive() != true
             val initial = if (blocked) LiveBufferProfile.NORMAL else chosen
             return AdaptiveBufferDecision(LiveBufferDecisionSnapshot(learned?.score?.takeIf { identified }, chosen,
