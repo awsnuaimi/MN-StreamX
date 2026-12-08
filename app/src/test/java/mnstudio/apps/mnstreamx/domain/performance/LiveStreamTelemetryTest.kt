@@ -194,12 +194,16 @@ class LiveStreamTelemetryTest {
         val recorder = PerformanceRecorder { 0L }
         PerformanceStage.entries.filter { it != PerformanceStage.NAV_COMPOSE }.forEach { recorder.recordMillis(it, 600_000) }
         PerformanceScreen.entries.forEach { recorder.recordMillis(PerformanceStage.NAV_COMPOSE, 600_000, screen = it) }
-        val snapshot = diagnosticSnapshot().copy(liveHealth = List(8) { live }, performance = recorder.snapshot(),
+        val snapshot = diagnosticSnapshot().copy(liveHealth = List(8) { live.copy(preferences = LiveStabilityPreferences()) }, performance = recorder.snapshot(),
+            liveSettings = LiveStabilityPreferences(),
+            runtimeFaults = List(8) { LiveRuntimeFault(1_800_000_000_000L, LiveRuntimeCause.ILLEGAL_STATE,
+                LiveRuntimeState.BUFFERING, 310_000, false, true, true, true, true, LiveRuntimeCodec.HEVC) },
             formatAudit = FormatAuditSnapshot(events = List(32) { index ->
                 FormatAuditEvent(1_800_000_000_000L + index, FormatAuditKind.STARTED,
                     LiveStreamFormatHint.TS, LiveStreamFormatHint.HLS, LiveFormatReason.SOURCE_ENDED,
                     trialAtMs = 1_800_000_000_000L + index, eligibleErrors = 1_000_000)
-            }), appStorage = AppStorageBreakdown(AppStorageArea.values().associateWith { 1_000_000_000L }, 4096, true))
+            }), appStorage = AppStorageBreakdown(AppStorageArea.values().associateWith { 1_000_000_000L }, 4096, true,
+                AppStorageDetail.values().associateWith { 1_000_000_000L }))
         try {
             CaptionDiagnosticJournal.clear()
             repeat(96) { CaptionDiagnosticJournal.record("CAPTION_LATENCY", 18_000, "a".repeat(64)) }
@@ -208,13 +212,17 @@ class LiveStreamTelemetryTest {
                 for (marker in listOf("LIVE_FORMAT_CAPABILITIES", "LIVE_FORMAT_SELECTION", "LIVE_FORMAT_FALLBACK", "LIVE_FORMAT_MEMORY", "LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
                     "LIVE_BUFFER_DRAIN", "LIVE_BUFFER_ALLOCATED", "LIVE_LOADING_STATE", "LIVE_BUFFERING_CONTEXT", "LIVE_RECOVERY_DECISION", "LIVE_BUFFER_PROFILE",
                     "LIVE_TIMELINE_INTEGRITY", "LIVE_READ_DEMAND", "LIVE_ERROR_CLASS", "LIVE_HLS_TIMELINE", "LIVE_EDGE_OFFSET", "LIVE_WINDOW_DISTANCE", "LIVE_HLS_PLAYLIST_REFRESH", "LIVE_HLS_SEGMENT_INTERVAL", "LIVE_HLS_LOAD_WAIT", "LIVE_WATCHDOG_BLOCKER")) {
-                    assertEquals(8, Regex("$marker [|]").findAll(report).count())
+                    assertEquals("$lang: $marker", 8, Regex("$marker [|]").findAll(report).count())
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())
                 assertTrue(report.contains("LIVE_FORMAT_HISTORY |"))
-                assertTrue(report.contains("LIVE_STABILITY_SCHEMA | S5.2 | format_audit=true | storage_scan=true"))
+                assertTrue("$lang: S6 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S6 | format_audit=true | storage_scan=true"))
                 assertEquals(8, Regex("LIVE_BUFFER_INTEGRITY_GUARD [|]").findAll(report).count())
                 assertTrue(report.contains("APP_STORAGE_BREAKDOWN |"))
+                assertTrue(report.contains("APP_STORAGE_DETAILS |"))
+                assertTrue(report.contains("LIVE_STABILITY_SETTINGS |"))
+                assertEquals(8, Regex("LIVE_RUNTIME_CHECK [|]").findAll(report).count())
+                assertEquals(8, Regex("LIVE_SELECTION_SETTINGS [|]").findAll(report).count())
                 assertTrue(report.contains("LIVE_FORMAT_MEMORY_READ |"))
                 assertTrue(report.contains("hint=HLS"))
                 assertTrue(report.contains("peak_sample_bytes=25165824"))
