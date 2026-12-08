@@ -1,11 +1,17 @@
 package mnstudio.apps.mnstreamx.data.caption.root
 
+import android.app.Application
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectWorkProfile
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectWorkProfile.Scope
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30, 34], manifest = Config.NONE, application = Application::class)
 class RootLabWorkProfileTest {
     @Test fun timingWrapperPreservesContinuousStreamSegmentsAndPcmCoverage() {
         class Voice : RootSpeechRecognizer {
