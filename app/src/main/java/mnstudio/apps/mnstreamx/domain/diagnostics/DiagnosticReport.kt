@@ -131,4 +131,204 @@ object DiagnosticReport {
                 appendLine(text.text(
                     "S5: الصيغ المسموحة من استيراد XTREAM صريح؛ لا تبديل دون BOTH. learned_queued طلب حفظ لا ضمان كتابة. عند mixed لا يُدرّب S2 من الجلسة؛ المخزن والصيغة الحالية لآخر محاولة.",
                     "S5: formats explicitly confirmed by XTREAM import; no fallback without BOTH. learned_queued is a write request, not disk confirmation. Mixed selections do not train S2; current format/profile refer to the latest attempt.",
-                    "S5: Formate durch XTREAM-Impo
+                    "S5: Formate durch XTREAM-Import explizit bestätigt; kein Wechsel ohne BOTH. learned_queued ist ein Speicherauftrag, keine Schreibbestätigung. Gemischte Auswahlen trainieren S2 nicht; aktuelles Format/Pufferprofil gelten für den letzten Versuch."))
+                if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
+                    appendLine(text.text(
+                        "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
+                        "Older interruption details per selection were shortened to fit the report; summaries and caption measurements are retained.",
+                        "Ältere Störungsdetails je Auswahl wurden für die Berichtsgröße gekürzt; Zusammenfassungen und Untertitelmesswerte bleiben erhalten."
+                    ))
+                }
+                snapshot.liveHealth.take(LivePlaybackHealthRecorder.LIMIT).forEachIndexed { index, item ->
+                    val firstFrame = item.firstFrameMs?.coerceIn(0, 604_800_000)?.toString() ?: "-"
+                    appendLine("#${index + 1} | duration=${item.durationMs.coerceIn(0, 604_800_000)} ms" +
+                        " | firstFrame=$firstFrame ms | buffers=${item.bufferingEvents.coerceIn(0, 1_000_000)}" +
+                        " | buffered=${item.bufferingMs.coerceIn(0, 604_800_000)} ms" +
+                        " | maxBuffer=${item.longestBufferMs.coerceIn(0, 604_800_000)} ms" +
+                        " | retries=${item.recoveryAttempts.coerceIn(0, 1_000_000)}" +
+                        " | errors=${item.playerErrors.coerceIn(0, 1_000_000)} | finished=${item.finished}" +
+                        " | interruptions=${item.interruptionCount.coerceIn(0, 1_000_000)}")
+                    item.preferences?.let { settings ->
+                        appendLine("  LIVE_SELECTION_SETTINGS | format=${settings.format} | buffer=${settings.buffer} | fallback=${settings.canFallback} | reconnect=${settings.reconnect}")
+                    }
+                    item.formatDetail?.let { f ->
+                        appendLine("  LIVE_FORMAT_CAPABILITIES | allowed=${f.capabilities}")
+                        appendLine("  LIVE_FORMAT_SELECTION | original=${f.original} | initial=${f.initial} | current=${f.current} | reason=${f.reason} | mixed=${f.mixed}")
+                        appendLine("  LIVE_FORMAT_FALLBACK | switches=${f.switches} | eligible_errors=${f.eligibleErrors} | pending=${f.pending ?: "-"} | blocker=${f.blocker}")
+                        appendLine("  LIVE_FORMAT_MEMORY | learned_queued=${f.learned}")
+                        val h = item.hlsDetail
+                        appendLine("  LIVE_FORMAT_VALIDATION | output_confirmed=${item.formatOutputConfirmed} | hls_manifest=${h?.confirmed ?: false} | hls_live=${h?.live ?: false} | hls_media_completed=${h?.mediaLoads ?: 0}")
+                    }
+                    appendLine("  LIVE_BUFFER_INTEGRITY_GUARD | correlated_onsets=${item.integrityCorrelatedOnsets} | correlation_max_ms=${item.integrityCorrelationMaxMs} | qualified_samples=${item.integrityQualifiedSamples} | early_requests=${item.integrityEarlyRequests}")
+                    if (item.watchdogBlockers.isNotEmpty()) {
+                        appendLine("  LIVE_WATCHDOG_BLOCKER | " + item.watchdogBlockers.entries.joinToString(" | ") { "${it.key}=${it.value}" })
+                    }
+                    item.stability?.let { stable ->
+                        appendLine("  LIVE_OUTPUT_PROBE | cleared=${stable.clearedSuspects.coerceIn(0, 1_000_000)} | confirmed=${stable.confirmedOutputStalls.coerceIn(0, 1_000_000)}")
+                        appendLine("  LIVE_BUFFER_LEVEL | n=${stable.bufferSamples.coerceIn(0, 1_000_000)} | min_ms=${stable.bufferMinMs?.reportDuration() ?: "-"}" +
+                            " | last_ms=${stable.bufferLastMs?.reportDuration() ?: "-"} | max_ms=${stable.bufferMaxMs?.reportDuration() ?: "-"}")
+                        appendLine("  LIVE_TRANSFER_LAST_ATTEMPT | bytes=${stable.transferBytes.coerceIn(0L, 1_000_000_000_000L)} | active_ms=${stable.transferActiveMs.reportDuration()}" +
+                            " | active_kbps=${stable.activeTransferKbps?.coerceIn(0L, 1_000_000L) ?: "-"} | declared_kbps=${stable.declaredBitrateKbps?.takeIf { it in 1..1_000_000 } ?: "-"}")
+                    }
+                    item.stabilityEvidence?.let { e ->
+                        appendLine("  LIVE_STABILITY_OBSERVATION | caption_tap=${e.captionTap} | valid_play_ms=${e.validPlayMs}" +
+                            " | low_buffer=${e.lowBuffer} | output_with_buffer=${e.outputWithBuffer} | offline=${e.offline}" +
+                            " | access=${e.access} | rate_limit=${e.rateLimited} | http5xx=${e.server5xx} | ambiguous=${e.ambiguous}")
+                    }
+                    item.stabilityMemory?.let { m ->
+                        appendLine("  LIVE_STABILITY_MEMORY | status=${m.status} | prior_score=${m.priorScore ?: "-"}" +
+                            " | score=${m.score ?: "-"} | recommend=${m.recommendation}" +
+                            " | provider_5xx_channels=${m.provider5xxChannels} | recent_offline=${m.recentOffline}")
+                    }
+                    item.bufferDecision?.let { decision ->
+                        val profile = decision.effective
+                        appendLine("  LIVE_BUFFER_PROFILE | prior_score=${decision.priorScore ?: "-"}" +
+                            " | requested=${decision.requested} | initial=${decision.initial} | effective=$profile | reason=${decision.reason}" +
+                            " | downgraded=${decision.downgraded} | resource_blocker=${decision.resourceBlocker ?: "-"} | start_ms=${profile.startMs}" +
+                            " | min_ms=${profile.minMs} | max_ms=${profile.maxMs}" +
+                            " | resume_ms=${profile.resumeMs}/${profile.repeatMs}/${profile.frequentMs} | target_mib=24")
+                    }
+                    item.streamDetail?.let { d ->
+                        appendLine("  LIVE_STREAM_FORMAT | hint=${d.format}")
+                        d.transport?.let { t ->
+                            appendLine("  LIVE_DATA_GAP | n=${t.gapCount} | total_ms=${t.gapTotalMs} | max_ms=${t.gapMaxMs} | open_ms=${t.openGapMs} | body_active=${t.bodyActive}")
+                            appendLine("  LIVE_HTTP_HEADERS | n=${t.headersCount} | max_ms=${t.headersMaxMs} | no_headers=${t.noHeadersCount} | no_headers_max_ms=${t.noHeadersMaxMs} | after_headers_n=${t.afterHeadersCount} | after_headers_max_ms=${t.afterHeadersMaxMs}")
+                        }
+                        appendLine("  LIVE_TIMELINE_INTEGRITY | suspect_n=${d.suspiciousBufferSamples} | raw_suspect_max_ms=${d.suspiciousBufferMaxMs ?: "-"} | plausible_n=${d.plausibleBufferSamples} | plausible_min_ms=${d.plausibleBufferMinMs ?: "-"} | plausible_max_ms=${d.plausibleBufferMaxMs ?: "-"} | load_suspect_n=${d.suspiciousLoadSamples} | load_suspect_max_ms=${d.suspiciousLoadMaxMs ?: "-"} | load_suspect_stopped=${d.suspiciousLoadStoppedSamples} | position_jumps=${d.positionJumpSamples} | position_jump_max_ms=${d.positionJumpMaxMs}")
+                        d.transport?.let { t ->
+                            appendLine("  LIVE_READ_DEMAND | finished_last=${t.finishedReads} | slow_last=${t.slowReads} | max_ms_last=${t.readMaxMs} | pending_last=${t.pendingReads} | pending_ms_last=${t.pendingReadMs} | idle_gap_samples=${d.idleBodyGapSamples} | pending_samples=${d.pendingReadSamples} | blocked_samples=${d.blockedReadSamples}")
+                        }
+                        appendLine("  LIVE_ERROR_CLASS | content=${d.contentErrors} | source_ended=${d.sourceEnds} | behind_window=${d.windowErrors}")
+                        appendLine("  LIVE_ACTIVE_PLAY_TIME | samples=${d.samples} | observed_ms=${d.observedMs} | progress_ms=${d.progressMs} | last_sample_offset_ms=${d.lastSampleOffsetMs ?: "-"}")
+                        appendLine("  LIVE_BUFFER_DRAIN | n=${d.drainSamples} | max_drop_ms=${d.maxDrainMs} | max_rate_ms_s=${d.maxDrainRateMsPerSec}")
+                        appendLine("  LIVE_BUFFER_ALLOCATED | n=${d.allocationSamples} | last_bytes=${d.allocatedLastBytes ?: "-"} | peak_sample_bytes=${d.allocatedPeakBytes ?: "-"} | at_target_samples=${d.atTargetSamples}")
+                        appendLine("  LIVE_LOADING_STATE | loading_samples=${d.loadingSamples} | buffering_samples=${d.bufferingSamples} | low_loading=${d.lowLoadingSamples} | low_idle=${d.lowIdleSamples} | load_requested=${d.loadRequestedSamples} | load_stopped_low=${d.loadStoppedLowSamples}")
+                        appendLine("  LIVE_BUFFERING_CONTEXT | n=${d.bufferOnsets} | low=${d.onsetLowBuffer} | active_body=${d.onsetActiveBody} | body_gap=${d.onsetBodyGap} | loading=${d.onsetLoading} | unknown_loading=${d.onsetUnknownLoading} | at_target=${d.onsetAtTarget} | load_stopped=${d.onsetLoadStopped} | unknown_alloc=${d.onsetUnknownAlloc}")
+                        appendLine("  LIVE_RECOVERY_DECISION | last_phase=${d.lastRecoveryPhase} | scheduled=${d.scheduled} | connecting=${d.connecting} | waiting_network=${d.waitingNetwork} | failed=${d.failed} | watchdog=${d.watchdogErrors} | network_timeout=${d.networkTimeoutErrors} | nonretryable=${d.nonRetryableErrors} | stable_resets=${d.stableResets} | window_priority=${d.windowPriorityRequests} | read_stall_early=${d.earlyWatchdogs}")
+                    }
+                    item.hlsDetail?.takeIf { it.confirmed || item.streamDetail?.format?.name == "HLS" }?.let { h ->
+                        appendLine("  LIVE_HLS_TIMELINE | confirmed=${h.confirmed} | live=${h.live} | seekable=${h.seekable} | window_ms=${h.windowMs ?: "-"} | default_ms=${h.defaultPositionMs ?: "-"} | segment_target_ms=${h.targetSegmentMs ?: "-"} | segments=${h.segmentCount}")
+                        appendLine("  LIVE_EDGE_OFFSET | decision=${h.reason} | extra_requested_ms=${h.extraMs} | seek_ms=${h.seekPositionMs ?: "-"} | n=${h.offsetSamples} | min_ms=${h.offsetMinMs ?: "-"} | last_ms=${h.offsetLastMs ?: "-"} | max_ms=${h.offsetMaxMs ?: "-"}")
+                        appendLine("  LIVE_WINDOW_DISTANCE | n=${h.windowDistanceSamples} | min_ms=${h.windowDistanceMinMs ?: "-"} | last_ms=${h.windowDistanceLastMs ?: "-"} | max_ms=${h.windowDistanceMaxMs ?: "-"} | buffering_min_ms=${h.bufferingWindowDistanceMinMs ?: "-"} | evaluations=${h.decisionEvaluations} | deferred=${h.decisionDeferred}")
+                        appendLine("  LIVE_HLS_PLAYLIST_REFRESH | updates=${h.timelineUpdates} | advances=${h.playlistAdvances} | advance_max_ms=${h.playlistAdvanceMaxMs} | loads=${h.manifestLoads} | load_max_ms=${h.manifestMaxMs} | errors=${h.manifestErrors} | cancelled=${h.manifestCancelled} | unsuccessful_max_ms=${h.manifestUnsuccessfulMaxMs}")
+                        appendLine("  LIVE_HLS_SEGMENT_INTERVAL | loads=${h.mediaLoads} | load_max_ms=${h.mediaMaxMs} | completion_interval_max_ms=${h.mediaIntervalMaxMs} | idle_max_ms=${h.mediaIdleMaxMs}")
+                        appendLine("  LIVE_HLS_LOAD_WAIT | buffering_n=${h.bufferingSamples} | since_media_max_ms=${h.bufferingSinceMediaMaxMs ?: "-"} | offset_min_ms=${h.bufferingOffsetMinMs ?: "-"}")
+                    }
+                    item.interruptions.take(detailLimit).forEachIndexed { number, incident ->
+                        appendInterruption(incident, "  ${number + 1}. ")
+                    }
+                }
+                appendLine()
+            }
+            if (captionMeasurements.isNotEmpty()) {
+                appendLine("Caption diagnostics / Spracherkennungsdiagnose (current session)")
+                captionMeasurements.forEach { appendLine(it) }
+                appendLine()
+            }
+            appendLine(text.checks())
+            checks.take(12).forEach { check ->
+                append("${text.area(check.area)}: ${text.status(check.status)} — ${text.issue(check.issue)}")
+                check.httpStatus?.takeIf { it in 100..599 }?.let { append(" | HTTP $it") }
+                check.count?.takeIf { it in 0..20_000 }?.let { append(" | count=$it") }
+                appendLine(" | ${check.elapsedMs.coerceIn(0,120_000)} ms")
+            }
+            if (checks.isEmpty()) appendLine(text.idle())
+            appendLine(text.categoryNote());appendLine();appendLine(text.events())
+            events.take(DiagnosticJournal.LIMIT).forEach { event ->
+                val scope = when { event.sourceKey == null -> text.app();event.sourceKey == active -> text.current();else -> text.other() }
+                val time = event.timeMs.reportTime()
+                appendLine("$time | $scope | ${text.area(event.area)} | ${text.issue(event.issue)} | ${DiagnosticSummary.technical(event)}")
+            }
+            if (events.isEmpty()) appendLine(text.noEvents())
+        }
+        var result = currentReport(LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS)
+        for (limit in listOf(3, 1, 0)) {
+            if (result.utf8Size() <= MAX_BYTES) break
+            result = currentReport(limit)
+        }
+        for (limit in listOf(8, 4, 0)) {
+            if (result.utf8Size() <= MAX_BYTES) break
+            result = currentReport(0, limit)
+        }
+        val availableBytes = MAX_BYTES - result.utf8Size()
+        if (availableBytes < 0) {
+            // Defensive only: if a future unbounded section grows, never fail report export.
+            val note = text.text("اختُصر التقرير بسبب تجاوز الحجم الأقصى.",
+                "Report shortened because it exceeded the maximum size.",
+                "Bericht wegen Überschreitung der Maximalgröße gekürzt.") + "\n"
+            return buildString {
+                var remaining = MAX_BYTES - note.utf8Size()
+                for (line in result.lineSequence()) {
+                    val size = line.utf8Size() + 1
+                    if (size > remaining) break
+                    appendLine(line); remaining -= size
+                }
+                append(note)
+            }
+        }
+        return result + savedInterruptions(snapshot.savedLiveInterruptions, text, availableBytes)
+    }
+
+    private fun savedInterruptions(
+        entries: List<LivePlaybackHistoryEntry>,
+        text: DiagnosticText,
+        availableBytes: Int
+    ): String {
+        if (entries.isEmpty()) return ""
+        val heading = buildString {
+            appendLine()
+            appendLine(text.text("انقطاعات Live TV المحفوظة",
+                "Saved live TV interruptions", "Gespeicherte Live-TV-Unterbrechungen"))
+            appendLine(text.text(
+                "حتى ${LivePlaybackHistoryEntry.LIMIT} انقطاعًا عبر جلسات التطبيق بحسب المساحة المتاحة، والأحدث أولًا. يعرض ACTIVE آخر حالة مسجلة لانقطاع لم يكتمل استرجاعه.",
+                "Up to ${LivePlaybackHistoryEntry.LIMIT} interruptions across app sessions as space permits, newest first. ACTIVE describes the last recorded state of an unfinished interruption.",
+                "Bis zu ${LivePlaybackHistoryEntry.LIMIT} Unterbrechungen über mehrere App-Sitzungen, je nach Platz, neueste zuerst. ACTIVE zeigt den zuletzt erfassten Zustand einer noch offenen Unterbrechung."
+            ))
+        }
+        var remaining = availableBytes - heading.utf8Size()
+        val rows = buildString {
+            for ((index, entry) in entries.take(LivePlaybackHistoryEntry.LIMIT).withIndex()) {
+                val timeLabel = if (entry.interruption.outcome == LivePlaybackInterruptionOutcome.RECOVERED) {
+                    "recoveredAt"
+                } else {
+                    "observedAt"
+                }
+                val row = buildString {
+                    appendLine("#${index + 1} | startedAt=${entry.startedAtMs.reportTime()}" +
+                        " | $timeLabel=${entry.observedAtMs.reportTime()} | trigger=${entry.trigger.name}" +
+                        " | phase=${entry.phase.name} | httpOpened=${entry.httpOpened}")
+                    appendInterruption(entry.interruption, "  ")
+                }
+                val bytes = row.utf8Size()
+                if (bytes > remaining) break
+                append(row)
+                remaining -= bytes
+            }
+        }
+        return if (rows.isEmpty()) "" else heading + rows
+    }
+
+    private fun StringBuilder.appendInterruption(incident: LivePlaybackInterruption, prefix: String) {
+        appendLine("$prefix${incident.outcome.name}" +
+            " | gap=${incident.durationMs.reportDuration()} ms" +
+            " | networkWait=${incident.networkWaitMs.reportDuration()} ms" +
+            " | retryAfterWait=${incident.retryAfterWaitMs.reportDuration()} ms" +
+            " | retryDelay=${incident.retryDelayMs.reportDuration()} ms" +
+            " | connecting=${incident.connectingMs.reportDuration()} ms" +
+            " | loading=${incident.loadingMs.reportDuration()} ms" +
+            " | attempts=${incident.attempts.coerceIn(0, 1_000_000)}" +
+            " | errors=${incident.errorCount.coerceIn(0, 1_000_000)}")
+        incident.errors.take(LivePlaybackHealthSession.MAX_ERROR_DETAILS).forEach { entry ->
+            val error = entry.error
+            val code = error.code.takeIf { it in -1_000_000..1_000_000 }?.toString() ?: "-"
+            val http = error.httpStatus?.takeIf { it in 100..599 }?.toString() ?: "-"
+            appendLine("    at=${entry.offsetMs.reportDuration()} ms | stage=${entry.stage.name}" +
+                " | attempt=${entry.attempt.coerceIn(0, 1_000_000)} | origin=${error.origin.name}" +
+                " | code=$code | HTTP=$http | retryable=${error.retryable}")
+        }
+    }
+
+    private fun Long.reportTime(): Instant = Instant.ofEpochMilli(coerceIn(0, 4_102_444_800_000L))
+    private fun Long.reportDuration(): Long = coerceIn(0L, LivePlaybackHealthSession.MAX_DURATION_MS)
+    private fun String.utf8Size(): Int = toByteArray(Charsets.UTF_8).size
+}
