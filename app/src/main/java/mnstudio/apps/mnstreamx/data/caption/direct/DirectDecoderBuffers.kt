@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One MT worker owns these fixed-shape buffers. Close only after all of its Results.
  * ORT Results do not own pinned outputs. Earlier logits are intentionally overwritten;
  * encoder/decoder cache tensors remain independent, ordinary Result-owned outputs. */
-internal class DirectDecoderBuffers(env: OrtEnvironment, private val vocabulary: Int) : AutoCloseable {
+internal class DirectDecoderBuffers(env: OrtEnvironment, private val vocabulary: Int,
+    private val profile: DirectWorkProfile? = null) : AutoCloseable {
     data class Step(val result: OrtSession.Result, val choice: MarianGreedySelection.Choice)
     private val tokenData = ByteBuffer.allocateDirect(java.lang.Long.BYTES)
         .order(ByteOrder.nativeOrder()).asLongBuffer()
@@ -56,14 +57,21 @@ internal class DirectDecoderBuffers(env: OrtEnvironment, private val vocabulary:
                 previousSession = session
             }
             val output = checkNotNull(logits)
-            val result = session.run(feed, requested, mapOf("logits" to output))
+            val scope = if ("encoder_hidden_states" in inputs) DirectWorkProfile.Scope.FIRST_DECODER_RUN
+                else DirectWorkProfile.Scope.CACHED_DECODER_RUN
+            val result = profileWork(profile, scope) { session.run(feed, requested, mapOf("logits" to output)) }
             try {
                 check(result.get("logits").orElse(null) === output) { "decoder-pinned-output-mismatch" }
                 // Bulk-copy into the same heap scratch each step. getFloatBuffer() would
                 // allocate and copy a fresh vocabulary-sized heap buffer on every token.
-                scoreReader.position(0)
-                scoreReader.get(scores.array())
-                return Step(result, MarianGreedySelection.choose(scores, vocabulary, pad, start, history))
+                profileWork(profile, DirectWorkProfile.Scope.LOGITS_COPY) {
+                    scoreReader.position(0)
+                    scoreReader.get(scores.array())
+                }
+                val choice = profileWork(profile, DirectWorkProfile.Scope.TOKEN_SELECT) {
+                    MarianGreedySelection.choose(scores, vocabulary, pad, start, history)
+                }
+                return Step(result, choice)
             } catch (e: Throwable) {
                 try { result.close() } catch (cleanup: Throwable) { e.addSuppressed(cleanup) }
                 throw e

@@ -17,8 +17,13 @@ import java.nio.LongBuffer
 /** Independent histories and cache owners; graph lifetime comes from the serial or resident owner. */
 internal class DirectLabEngine(private val folder: File,
     private val resident: RootResidentRuntime?, compact: CompactCaptionVocabulary?,
+    private val profile: DirectWorkProfile?,
     private val checkpoint: (String, Long) -> Unit) : AutoCloseable {
-    constructor(folder: File, checkpoint: (String, Long) -> Unit) : this(folder, null, null, checkpoint)
+    constructor(folder: File, checkpoint: (String, Long) -> Unit) : this(folder, null, null, null, checkpoint)
+    constructor(folder: File, resident: RootResidentRuntime?, compact: CompactCaptionVocabulary?,
+        checkpoint: (String, Long) -> Unit) : this(folder, resident, compact, null, checkpoint)
+    constructor(folder: File, profile: DirectWorkProfile, checkpoint: (String, Long) -> Unit) :
+        this(folder, null, null, profile, checkpoint)
     private val config = MarianModelConfig.read(folder)
     private val env = OrtEnvironment.getEnvironment()
     private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX, compact)
@@ -46,16 +51,20 @@ internal class DirectLabEngine(private val folder: File,
         DirectEngineFailure(DirectEngineFault.OUTPUT_MISSING)
     } as? OnnxTensor ?: throw DirectEngineFailure(DirectEngineFault.OUTPUT_TYPE)
 
-    private fun open(name: String, extra: Long): CaptionGraphSession {
-        resident?.let { return it.acquire(name) }
-        checkpoint("load:$name", extra)
-        // Existing app ARMv7 conservative profile: no graph optimizers, one thread, no prepacking.
-        return MappedCaptionSession.open(env, folder.resolve(name))
-    }
+    private fun open(name: String, extra: Long): CaptionGraphSession =
+        profileWork(profile, DirectWorkProfile.Scope.MT_GRAPH_OPEN) {
+            if (resident != null) resident.acquire(name) else {
+                checkpoint("load:$name", extra)
+                // Existing ARMv7 profile: no graph optimizers, one thread, no prepacking.
+                MappedCaptionSession.open(env, folder.resolve(name))
+            }
+        }
 
     private fun step(session: OrtSession, state: State, first: Boolean) {
         checkpoint(if (first) "first-token" else "cached-token", 24)
-        val buffers = decoderBuffers ?: DirectDecoderBuffers(env, config.vocabulary).also { decoderBuffers = it }
+        val buffers = decoderBuffers ?: profileWork(profile, DirectWorkProfile.Scope.MT_BUFFER_SETUP) {
+            DirectDecoderBuffers(env, config.vocabulary, profile)
+        }.also { decoderBuffers = it }
         val feed = hashMapOf<String, OnnxTensorLike>("encoder_attention_mask" to state.mask)
         if (first) feed["encoder_hidden_states"] = value(state.encoded ?:
             throw DirectEngineFailure(DirectEngineFault.ENCODER_STATE), "last_hidden_state")
@@ -86,7 +95,7 @@ internal class DirectLabEngine(private val folder: File,
         // utterance is rejected independently, never truncated into a new meaning.
         val inputs = DirectTextInputs.prepare(texts, { text ->
             checkpoint("tokenize", 0)
-            codec.encode(text)
+            profileWork(profile, DirectWorkProfile.Scope.INPUT_TOKENIZE) { codec.encode(text) }
         }, onRejected)
         if (inputs.isEmpty()) { checkpoint("group-released", 0); return }
         val states = ArrayList<State>()
@@ -98,7 +107,9 @@ internal class DirectLabEngine(private val folder: File,
                     val state = State(prepared.index, DirectLabPolicy.tokenLimit(ids.size), tensor(LongArray(ids.size) { 1 }))
                     states.add(state)
                     tensor(ids).use { input ->
-                        state.encoded = encoder.session.run(mapOf("input_ids" to input, "attention_mask" to state.mask))
+                        state.encoded = profileWork(profile, DirectWorkProfile.Scope.ENCODER_RUN) {
+                            encoder.session.run(mapOf("input_ids" to input, "attention_mask" to state.mask))
+                        }
                     }
                 }
             }
@@ -119,7 +130,7 @@ internal class DirectLabEngine(private val folder: File,
                     onRejected(index, DirectRejectionReason.NO_EOS.wire)
                     return
                 }
-                val translated = codec.decode(state.history)
+                val translated = profileWork(profile, DirectWorkProfile.Scope.OUTPUT_DECODE) { codec.decode(state.history) }
                 if (!translated.any { it.isLetter() && Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }) {
                     if (onRejected == null) throw DirectTranslationRejected(DirectRejectionReason.NO_ARABIC)
                     onRejected(index, DirectRejectionReason.NO_ARABIC.wire)

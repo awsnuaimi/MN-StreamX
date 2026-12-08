@@ -105,6 +105,21 @@ class DirectDecoderBuffersDeviceTest {
         assertThrows(IllegalArgumentException::class.java) { DirectDecoderBuffers(env, 999) }
         assertThrows(IllegalArgumentException::class.java) { DirectDecoderBuffers(env, 100001) }
     }
+    @Test fun optionalProfilingPreservesNativeChoicesAndCountsOneRun() = session { session ->
+        val profile = DirectWorkProfile()
+        val expected = choose(session, 42, emptyList())
+        DirectDecoderBuffers(env, 1000, profile).use { buffers ->
+            val step = buffers.run(session, emptyMap(), 42, 0, 999, emptyList())
+            step.result.use { assertEquals(expected, step.choice) }
+        }
+        val rows = profile.snapshot().associateBy { it.scope }
+        for (scope in listOf(DirectWorkProfile.Scope.CACHED_DECODER_RUN,
+            DirectWorkProfile.Scope.LOGITS_COPY, DirectWorkProfile.Scope.TOKEN_SELECT)) {
+            assertEquals(1L, rows.getValue(scope).calls)
+            assertEquals(0L, rows.getValue(scope).failures)
+            assertEquals(1L, rows.getValue(scope).wallSamples)
+        }
+    }
     companion object {
         private const val VALID = "CAg6gwIKQAoJaW5wdXRfaWRzCgVkZXB0aAoGdmFsdWVzEgZsb2dpdHMiBk9uZUhvdCoUCgRheGlzGP///////////wGgAQIKHAoJaW5wdXRfaWRzCgNvbmUSBWNhY2hlIgNBZGQSF2RlY29kZXItYnVmZmVyLWNvbnRyYWN0Kg0QBzoC6AdCBWRlcHRoKhYIAhABIggAAODAAADgQEIGdmFsdWVzKgwIARAHOgEBQgNvbmVaGwoJaW5wdXRfaWRzEg4KDAgHEggKAggBCgIIAWIdCgZsb2dpdHMSEwoRCAESDQoCCAEKAggBCgMI6AdiFwoFY2FjaGUSDgoMCAcSCAoCCAEKAggBQgQKABAN"
         private const val MISSING = "CAg6gwIKQAoJaW5wdXRfaWRzCgVkZXB0aAoGdmFsdWVzEgZzY29yZXMiBk9uZUhvdCoUCgRheGlzGP///////////wGgAQIKHAoJaW5wdXRfaWRzCgNvbmUSBWNhY2hlIgNBZGQSF2RlY29kZXItYnVmZmVyLWNvbnRyYWN0Kg0QBzoC6AdCBWRlcHRoKhYIAhABIggAAODAAADgQEIGdmFsdWVzKgwIARAHOgEBQgNvbmVaGwoJaW5wdXRfaWRzEg4KDAgHEggKAggBCgIIAWIdCgZzY29yZXMSEwoRCAESDQoCCAEKAggBCgMI6AdiFwoFY2FjaGUSDgoMCAcSCAoCCAEKAggBQgQKABAN"

@@ -1,11 +1,14 @@
 package mnstudio.apps.mnstreamx.data.caption.root
 
 import android.content.Context
+import android.os.Debug
 import android.os.SystemClock
 import mnstudio.apps.mnstreamx.data.caption.PolishVoskModels
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridFixture
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabBundle
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabEngine
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectWorkProfile
+import mnstudio.apps.mnstreamx.data.caption.direct.DirectWorkProfile.Scope
 import mnstudio.apps.mnstreamx.domain.caption.AudioWindow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,6 +23,13 @@ import java.util.concurrent.atomic.AtomicReference
 /** Explicit synthetic experiment. Does not connect to a player or change caption preferences. */
 internal class RootCaptionExperiment(private val context: Context, private val source: File,
     private val derived: File, private val report: JSONObject, private val guard: RootLabGuard) {
+    private val work = DirectWorkProfile(cpuNanos = Debug::threadCpuTimeNanos)
+    private val timings = RootLabWorkProfile(work)
+    private data class Pending(val segment: RootSpeechStream.Segment, val readyNanos: Long?)
+    private fun memoryCheck(stage: String, reserve: Long = 0, projected: Boolean = false,
+        persist: Boolean = true, scope: Scope = Scope.SETUP_CHECK) = work.measure(scope) {
+        guard.check(stage, reserve, projected, persist)
+    }
     private fun clock() = SystemClock.elapsedRealtime()
     private fun <T> await(future: Future<T>): T {
         var interrupted = false
@@ -29,43 +39,62 @@ internal class RootCaptionExperiment(private val context: Context, private val s
     }
     private fun result(key: String, value: Any) = synchronized(report) { report.put(key, value); Unit }
     fun run(mode: String) {
+        try { runCore(mode) } finally { timings.writeTo(report) }
+    }
+    private fun runCore(mode: String) {
         result("decoder_io_policy", mnstudio.apps.mnstreamx.data.caption.direct.DirectDecoderBuffers.POLICY)
-        guard.check("admission", 32)
+        memoryCheck("admission", 32)
         if (mode == "prepare") {
-            kotlinx.coroutines.runBlocking { RootWeightStore.prepare(source, derived) { guard.check(it) } }
-            guard.check("prepared"); return
+            kotlinx.coroutines.runBlocking { RootWeightStore.prepare(source, derived) { memoryCheck(it) } }
+            memoryCheck("prepared"); return
         }
         DirectLabBundle.verify(source)
         val samples = JSONArray(); result("samples", samples)
         val started = clock()
         if (mode == "serial-control") {
-            DirectLabEngine(source) { stage, reserve -> guard.check(stage, reserve, persist = stage.startsWith("load:")) }.use { engine ->
+            work.measure(Scope.MT_ENGINE_SETUP) {
+                DirectLabEngine(source, work) { stage, reserve ->
+                    memoryCheck(stage, reserve, persist = stage.startsWith("load:"), scope = Scope.MT_CHECK)
+                }
+            }.use { engine ->
                 result("initialization_ms", clock() - started)
                 controls(engine, samples)
             }
         } else {
             require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE))
             check(derived.isDirectory) { "prepare-root-store-first" }
-            RootResidentRuntime(derived, { guard.check(it) }).use { resident ->
+            var runtimeReady = false
+            work.measure(Scope.MT_ENGINE_SETUP) {
+                RootResidentRuntime(derived, { stage ->
+                    memoryCheck(stage, scope = if (runtimeReady) Scope.MT_CHECK else Scope.SETUP_CHECK)
+                })
+            }.use { resident ->
+                runtimeReady = true
                 CompactCaptionVocabulary(derived.resolve("vocab.bin"), 65001).use { vocabulary ->
-                    DirectLabEngine(source, resident, vocabulary) { stage, _ -> guard.check(stage, persist = false) }.use { engine ->
+                    work.measure(Scope.MT_ENGINE_SETUP) {
+                        DirectLabEngine(source, resident, vocabulary, work) { stage, _ ->
+                            memoryCheck(stage, persist = false, scope = Scope.MT_CHECK)
+                        }
+                    }.use { engine ->
                         result("initialization_ms", clock() - started)
                         result("shared_bytes", resident.sharedBytes); result("zero_copy_tensors", resident.sharedTensors)
                         if (mode == "resident-control") { controls(engine, samples); compareControls(samples) }
                         else { requireControl(); speech(engine, resident, samples) }
-                        resident.park(); guard.check("resident-parked")
+                        work.measure(Scope.MT_PARK) { resident.park() }; memoryCheck("resident-parked")
                     }
                 }
             }
         }
         result("wall_ms", clock() - started)
-        guard.check("owners-closed")
+        memoryCheck("owners-closed")
     }
     private fun controls(engine: DirectLabEngine, samples: JSONArray) {
         val began = clock()
-        for (batch in TEXTS.chunked(3)) engine.translate(batch) { index, text, elapsed ->
-            synchronized(report) {
-                samples.put(JSONObject().put("polish", batch[index]).put("arabic", text).put("group_elapsed_ms", elapsed))
+        for (batch in TEXTS.chunked(3)) work.measure(Scope.MT_JOB) {
+            engine.translate(batch) { index, text, elapsed ->
+                synchronized(report) {
+                    samples.put(JSONObject().put("polish", batch[index]).put("arabic", text).put("group_elapsed_ms", elapsed))
+                }
             }
         }
         result("translation_ms", clock() - began)
@@ -98,12 +127,13 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         val vosk = context.noBackupFilesDir.resolve("caption-models")
             .resolve(PolishVoskModels.bundle.id).resolve(PolishVoskModels.FOLDER)
         check(vosk.isDirectory) { "install-polish-voice-first" }
-        resident.park(); guard.check("vosk-admission", 160, projected = true)
-        RootVoskVoice(vosk).use { voice ->
-            guard.check("vosk-resident")
+        work.measure(Scope.MT_PARK) { resident.park() }
+        memoryCheck("vosk-admission", 160, projected = true, scope = Scope.ASR_CHECK)
+        work.measure(Scope.ASR_MODEL_LOAD) { RootVoskVoice(vosk) }.use { voice ->
+            memoryCheck("vosk-resident", scope = Scope.ASR_CHECK)
             val timeline = clock()
             val intervals = mutableListOf<Pair<Long, Long>>()
-            val queue = ArrayBlockingQueue<RootSpeechStream.Segment>(2)
+            val queue = ArrayBlockingQueue<Pending>(2)
             val done = AtomicBoolean(); val failure = AtomicReference<Throwable?>()
             var attempts = 0
             var translated = 0
@@ -124,57 +154,63 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             val future = worker.submit<Unit> {
                 try {
                     while (!done.get() || queue.isNotEmpty()) {
-                        val segment = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                        guard.check("translate-utterance", 24, projected = true)
-                        val translationStart = clock()
-                        attempts++
-                        attemptProgress()
-                        val outcome = try { RootTranslationAttempt.run { reject, deliver ->
-                            engine.translate(listOf(segment.text), onRejected = { index, reason ->
-                                check(index == 0) { "translation-output-index" }
-                                reject(reason)
-                            }) { index, text, elapsed ->
-                                check(index == 0) { "translation-output-index" }
-                                deliver(text, elapsed)
-                            }
-                        } } finally { intervals += translationStart to clock() }
-                        synchronized(report) {
-                            when (outcome) {
-                                is RootTranslationAttempt.Outcome.Accepted -> {
-                                    translated++
-                                    if (samples.length() < 12) samples.put(JSONObject().put("polish", segment.text)
-                                        .put("arabic", outcome.text).put("status", "accepted")
-                                        .put("start_us", segment.startUs).put("end_us", segment.endUs)
-                                        .put("translation_ms", outcome.elapsedMillis))
-                                }
-                                is RootTranslationAttempt.Outcome.Rejected -> {
-                                    rejected++
-                                    rejectionCounts[outcome.reason] = (rejectionCounts[outcome.reason] ?: 0) + 1
-                                    if (rejectionRows.length() < 12) rejectionRows.put(JSONObject().put("reason", outcome.reason)
-                                        .put("source_chars", segment.text.length)
-                                        .put("start_us", segment.startUs).put("end_us", segment.endUs)
-                                        .put("translation_ms", (clock() - translationStart).coerceAtLeast(0)))
-                                }
-                            }
+                        val pending = work.measure(Scope.MT_POLL_WAIT) { queue.poll(100, TimeUnit.MILLISECONDS) } ?: continue
+                        work.elapsedFrom(Scope.MT_QUEUE_AGE, pending.readyNanos)
+                        val segment = pending.segment
+                        work.measure(Scope.MT_JOB) {
+                            memoryCheck("translate-utterance", 24, projected = true, scope = Scope.MT_CHECK)
+                            val translationStart = clock()
+                            attempts++
                             attemptProgress()
+                            val outcome = try { RootTranslationAttempt.run { reject, deliver ->
+                                engine.translate(listOf(segment.text), onRejected = { index, reason ->
+                                    check(index == 0) { "translation-output-index" }
+                                    reject(reason)
+                                }) { index, text, elapsed ->
+                                    check(index == 0) { "translation-output-index" }
+                                    deliver(text, elapsed)
+                                }
+                            } } finally { intervals += translationStart to clock() }
+                            synchronized(report) {
+                                when (outcome) {
+                                    is RootTranslationAttempt.Outcome.Accepted -> {
+                                        translated++
+                                        if (samples.length() < 12) samples.put(JSONObject().put("polish", segment.text)
+                                            .put("arabic", outcome.text).put("status", "accepted")
+                                            .put("start_us", segment.startUs).put("end_us", segment.endUs)
+                                            .put("translation_ms", outcome.elapsedMillis))
+                                    }
+                                    is RootTranslationAttempt.Outcome.Rejected -> {
+                                        rejected++
+                                        rejectionCounts[outcome.reason] = (rejectionCounts[outcome.reason] ?: 0) + 1
+                                        if (rejectionRows.length() < 12) rejectionRows.put(JSONObject().put("reason", outcome.reason)
+                                            .put("source_chars", segment.text.length)
+                                            .put("start_us", segment.startUs).put("end_us", segment.endUs)
+                                            .put("translation_ms", (clock() - translationStart).coerceAtLeast(0)))
+                                    }
+                                }
+                                attemptProgress()
+                            }
+                            work.measure(Scope.MT_PARK) { resident.park() }
                         }
-                        resident.park()
                     }
                 } catch (e: Throwable) { failure.set(e); guard.fail("translation-worker-stopped"); throw e }
             }
             var dropped = 0
-            val stream = RootSpeechStream(voice)
+            val stream = RootSpeechStream(timings.voice(voice))
             val began = clock()
             var inputCompleted = false
             try {
                 result("speech_start_ms", began - timeline)
-                fun offer(segment: RootSpeechStream.Segment) { if (!queue.offer(segment)) dropped++ }
+                fun offer(segment: RootSpeechStream.Segment) {
+                    if (!queue.offer(Pending(segment, work.mark()))) dropped++
+                }
                 // No sleep: intentionally stresses throughput; this is not live playback or a sync test.
                 repeat(3) { repetition ->
                     for (window in DirectHybridFixture.windows()) {
                         failure.get()?.let { throw it }
                         stream.accept(AudioWindow(window.samples, window.startUs + repetition * 6_000_000L),
-                            beforeChunk = { guard.check("speech-chunk", persist = false) }, delivered = ::offer)
+                            beforeChunk = { memoryCheck("speech-chunk", persist = false, scope = Scope.ASR_CHECK) }, delivered = ::offer)
                     }
                 }
                 stream.finish(::offer)
