@@ -20,7 +20,8 @@ internal class RootLabGuard(context: Context, private val report: JSONObject, pr
     private var peak = 0L
     private var lastSaved = 0L
     private val limits = RootLabMemoryProfile.forMode(report.optString("mode"))
-    private val pssSampler = RootPssSampler(SystemClock::elapsedRealtime, Debug::getPss)
+    private val pssSampler = RootPssSampler(SystemClock::elapsedRealtime, Debug::getPss,
+        intervalMillis = RootPssSampler.STEADY_INTERVAL_MS)
     @Synchronized fun fail(reason: String) { if (failure == null) failure = reason }
     @Synchronized fun check(stage: String, reserveMiB: Long = 0, projected: Boolean = false, persist: Boolean = true) = synchronized(report) {
         failure?.let { error(it) }
@@ -40,6 +41,7 @@ internal class RootLabGuard(context: Context, private val report: JSONObject, pr
         report.put("peak_sampled_rss_kib", peak).put("process_hwm_kib", hwm)
         if (pss != null) report.put("peak_sampled_pss_kib", pss.peakKiB)
             .put("pss_probe_count", pss.probes).put("pss_probe_total_ms", pss.probeMillis)
+            .put("pss_min_interval_ms", pssSampler.intervalMillis).put("pss_forced_probe_count", pss.forcedProbes)
         val now = SystemClock.elapsedRealtime()
         if ((persist || reason != null) && (rows.length() < 150 || reason != null)) {
             report.put("stage", stage)

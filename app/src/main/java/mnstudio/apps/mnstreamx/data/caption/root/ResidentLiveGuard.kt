@@ -17,7 +17,8 @@ import java.io.File
 internal class ResidentLiveGuard(context: Context,
     private val observe: (Long, Long, Long, String?) -> Unit = { _, _, _, _ -> }) {
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    private val pss = RootPssSampler(SystemClock::elapsedRealtime, Debug::getPss)
+    private val pss = RootPssSampler(SystemClock::elapsedRealtime, Debug::getPss,
+        intervalMillis = RootPssSampler.STEADY_INTERVAL_MS)
     private var lastProbe = Long.MIN_VALUE
     private var lastLog = Long.MIN_VALUE
     @Synchronized fun check(extraMiB: Long = 0, projected: Boolean = false) {
