@@ -15,7 +15,8 @@ import kotlin.concurrent.withLock
 
 /** One shared mapping, one owner per initializer, three persistent sessions; one MT worker. */
 internal class RootResidentRuntime(folder: File, private val checkpoint: (String) -> Unit,
-    private val evict: (ByteBuffer, Long, Long) -> Int = SharedWeightsPaging()::evict) : AutoCloseable {
+    private val evict: (ByteBuffer, Long, Long) -> Int = SharedWeightsPaging()::evict,
+    intraOpThreads: Int = 1) : AutoCloseable {
     private val manifest = RootWeightStore.validate(folder)
     private val lock = ReentrantLock()
     private var mapping: ByteBuffer? = null
@@ -27,6 +28,7 @@ internal class RootResidentRuntime(folder: File, private val checkpoint: (String
     val sharedBytes get() = manifest.weights_bytes
     val sharedTensors get() = weights.size
     init {
+        require(intraOpThreads in 1..2) { "unsupported-thread-count" }
         require(ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN)
         try {
             mapping = RandomAccessFile(folder.resolve("shared.bin"), "r").use {
@@ -48,7 +50,7 @@ internal class RootResidentRuntime(folder: File, private val checkpoint: (String
             for (g in manifest.graphs) {
                 checkpoint("resident-open:${g.name}")
                 val option = OrtSession.SessionOptions().also(options::add)
-                option.setIntraOpNumThreads(1); option.setInterOpNumThreads(1)
+                option.setIntraOpNumThreads(intraOpThreads); option.setInterOpNumThreads(1)
                 option.setCPUArenaAllocator(false); option.setMemoryPatternOptimization(false)
                 option.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
                 option.addConfigEntry("session.disable_prepacking", "1")

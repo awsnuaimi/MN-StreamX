@@ -10,9 +10,11 @@ class RootLabMemoryProfileTest {
     private fun memory(rss: Long = 374612, hwm: Long = rss, available: Long = 535293952,
         low: Boolean = false) = DirectHybridPolicy.Memory(rss, hwm, available, 64 * 1048576L, low)
 
-    @Test fun onlyTheExplicitFifthModeGetsADifferentLabBudget() {
+    @Test fun onlyTheExplicitCombinedBudgetTrialsGetTheBudgetedLimits() {
         assertEquals(budgeted, RootLabMemoryProfile.forMode("continuous-budgeted"))
-        for (mode in listOf("prepare", "serial-control", "resident-control", "continuous-speech", "live", "", "continuous-budgeted-live"))
+        assertEquals(budgeted, RootLabMemoryProfile.forMode(RootLabThreadPolicy.CONTINUOUS_MODE))
+        for (mode in listOf("prepare", "serial-control", "resident-control", "continuous-speech", "live", "",
+            "continuous-budgeted-live", RootLabThreadPolicy.CONTROL_MODE, "continuous-budgeted-3t"))
             assertEquals(standard, RootLabMemoryProfile.forMode(mode))
         assertEquals(393216L, standard.rssKiB)
         assertNull(standard.pssKiB)

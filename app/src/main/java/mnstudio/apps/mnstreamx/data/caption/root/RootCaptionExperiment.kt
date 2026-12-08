@@ -43,12 +43,18 @@ internal class RootCaptionExperiment(private val context: Context, private val s
     }
     private fun runCore(mode: String) {
         result("decoder_io_policy", mnstudio.apps.mnstreamx.data.caption.direct.DirectDecoderBuffers.POLICY)
+        val mtThreads = RootLabThreadPolicy.intraOpThreads(mode)
+        result("mt_intra_op_threads", mtThreads); result("mt_inter_op_threads", 1)
+        result("available_processors", Runtime.getRuntime().availableProcessors())
+        if (mtThreads == 2) result("thread_policy", RootLabThreadPolicy.POLICY)
         memoryCheck("admission", 32)
         if (mode == "prepare") {
             kotlinx.coroutines.runBlocking { RootWeightStore.prepare(source, derived) { memoryCheck(it) } }
             memoryCheck("prepared"); return
         }
         DirectLabBundle.verify(source)
+        // Refuse the combined candidate before loading models if its own text comparison is missing.
+        RootLabThreadPolicy.requiredControl(mode)?.let { requireControl(mode, it) }
         val samples = JSONArray(); result("samples", samples)
         val started = clock()
         if (mode == "serial-control") {
@@ -61,13 +67,14 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 controls(engine, samples)
             }
         } else {
-            require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE))
+            require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
+                RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE))
             check(derived.isDirectory) { "prepare-root-store-first" }
             var runtimeReady = false
             work.measure(Scope.MT_ENGINE_SETUP) {
                 RootResidentRuntime(derived, { stage ->
                     memoryCheck(stage, scope = if (runtimeReady) Scope.MT_CHECK else Scope.SETUP_CHECK)
-                })
+                }, intraOpThreads = mtThreads)
             }.use { resident ->
                 runtimeReady = true
                 CompactCaptionVocabulary(derived.resolve("vocab.bin"), 65001).use { vocabulary ->
@@ -78,8 +85,9 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                     }.use { engine ->
                         result("initialization_ms", clock() - started)
                         result("shared_bytes", resident.sharedBytes); result("zero_copy_tensors", resident.sharedTensors)
-                        if (mode == "resident-control") { controls(engine, samples); compareControls(samples) }
-                        else { requireControl(); speech(engine, resident, samples) }
+                        if (mode == "resident-control" || mode == RootLabThreadPolicy.CONTROL_MODE) {
+                            controls(engine, samples); compareControls(samples)
+                        } else speech(engine, resident, samples)
                         work.measure(Scope.MT_PARK) { resident.park() }; memoryCheck("resident-parked")
                     }
                 }
@@ -105,6 +113,9 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         JSONObject(file.readText(Charsets.UTF_8)).also {
             require(it.getString("status") == "completed" && it.getString("mode") == mode &&
                 it.getString("revision") == mnstudio.apps.mnstreamx.data.caption.direct.DirectLabPolicy.REVISION)
+            if (mode == RootLabThreadPolicy.CONTROL_MODE) require(it.optInt("schema") == 1 &&
+                it.optString("kind") == "root-caption-lab" && it.optBoolean("fresh_process") &&
+                it.optString("thread_policy") == RootLabThreadPolicy.POLICY)
         }
     }.getOrNull()
     private fun compareControls(samples: JSONArray) {
@@ -120,8 +131,11 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         result("serial_peak_sampled_rss_kib", baseline.optLong("peak_sampled_rss_kib"))
         check(same) { "control-output-mismatch" }
     }
-    private fun requireControl() {
-        check(saved("resident-control")?.optString("parity_with_serial") == "passed") { "run-controls-first" }
+    private fun requireControl(mode: String, controlMode: String) {
+        val comparison = saved(controlMode)
+        val threads = comparison?.takeIf { it.has("mt_intra_op_threads") }?.optInt("mt_intra_op_threads")
+        check(RootLabThreadPolicy.comparisonReady(mode, comparison?.optString("mode"),
+            comparison?.optString("parity_with_serial"), threads)) { "run-controls-first" }
     }
     private fun speech(engine: DirectLabEngine, resident: RootResidentRuntime, samples: JSONArray) {
         val vosk = context.noBackupFilesDir.resolve("caption-models")

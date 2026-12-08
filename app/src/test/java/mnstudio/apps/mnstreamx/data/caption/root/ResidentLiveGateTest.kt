@@ -122,4 +122,21 @@ class ResidentLiveGateTest {
         assertFalse(gate.enabled(settings))
         assertEquals(ResidentActivationState.REFUSED, ResidentActivationRecord.read(folder.root)?.state)
     }
+    @Test fun successfulTwoThreadLabArchivesCannotOverrideLegacyLiveEligibility() {
+        val gate = prepare(trial().apply { addProperty("combined_rtf", 1.1635) })
+        folder.root.resolve("${RootLabThreadPolicy.CONTROL_MODE}.json").writeText(
+            report(RootLabThreadPolicy.CONTROL_MODE).apply {
+                addProperty("parity_with_serial", "passed"); addProperty("mt_intra_op_threads", 2)
+            }.toString())
+        folder.root.resolve("${RootLabThreadPolicy.CONTINUOUS_MODE}.json").writeText(trial().apply {
+            addProperty("mode", RootLabThreadPolicy.CONTINUOUS_MODE)
+            addProperty("mt_intra_op_threads", 2); addProperty("combined_rtf", 0.4)
+        }.toString())
+        assertEquals(ResidentActivationReason.SPEED, gate.issue())
+        assertEquals(ResidentActivationReason.SPEED,
+            assertThrows(ResidentActivationException::class.java) { gate.enable() }.reason)
+        assertFalse(gate.enabled(settings))
+        folder.root.resolve("resident-control.json").delete()
+        assertEquals(ResidentActivationReason.RESIDENT_CONTROL_MISSING, gate.issue())
+    }
 }
