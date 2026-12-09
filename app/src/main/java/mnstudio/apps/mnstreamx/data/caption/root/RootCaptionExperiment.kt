@@ -39,9 +39,18 @@ internal class RootCaptionExperiment(private val context: Context, private val s
     }
     private fun result(key: String, value: Any) = synchronized(report) { report.put(key, value); Unit }
     fun run(mode: String) {
-        try { runCore(mode) } finally { timings.writeTo(report) }
+        try { runCore(mode) } finally {
+            if (mode == RootLabReplayPolicy.MODE && synchronized(report) { !report.has("capture_phase") })
+                RootLabReplayAudit.capturePhase(report)
+            timings.writeTo(report)
+        }
     }
     private fun runCore(mode: String) {
+        val capture = if (mode == RootLabReplayPolicy.MODE) RootLabReplayCapture() else null
+        if (capture != null) {
+            result("audit_purpose", "translation-consistency"); result("throughput_qualified", false)
+            result("replay_completed", false)
+        }
         result("decoder_io_policy", mnstudio.apps.mnstreamx.data.caption.direct.DirectDecoderBuffers.POLICY)
         val mtThreads = RootLabThreadPolicy.intraOpThreads(mode)
         result("mt_intra_op_threads", mtThreads); result("mt_inter_op_threads", 1)
@@ -68,7 +77,8 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             }
         } else {
             require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
-                RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE))
+                RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE,
+                RootLabReplayPolicy.MODE))
             check(derived.isDirectory) { "prepare-root-store-first" }
             var runtimeReady = false
             work.measure(Scope.MT_ENGINE_SETUP) {
@@ -87,11 +97,19 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                         result("shared_bytes", resident.sharedBytes); result("zero_copy_tensors", resident.sharedTensors)
                         if (mode == "resident-control" || mode == RootLabThreadPolicy.CONTROL_MODE) {
                             controls(engine, samples); compareControls(samples)
-                        } else speech(engine, resident, samples)
+                        } else speech(engine, resident, samples, capture)
                         work.measure(Scope.MT_PARK) { resident.park() }; memoryCheck("resident-parked")
                     }
                 }
             }
+        }
+        if (capture != null) {
+            // Both the producer/worker and all concurrent native owners have closed before replay.
+            val captureMillis = RootLabReplayAudit.capturePhase(report)
+            val captured = capture.finish()
+            memoryCheck("capture-owners-closed")
+            val replayMillis = RootLabReplayAudit(source, derived, report, guard, work).run(captured)
+            result("translation_ms", captureMillis + replayMillis)
         }
         result("wall_ms", clock() - started)
         memoryCheck("owners-closed")
@@ -137,7 +155,8 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         check(RootLabThreadPolicy.comparisonReady(mode, comparison?.optString("mode"),
             comparison?.optString("parity_with_serial"), threads)) { "run-controls-first" }
     }
-    private fun speech(engine: DirectLabEngine, resident: RootResidentRuntime, samples: JSONArray) {
+    private fun speech(engine: DirectLabEngine, resident: RootResidentRuntime, samples: JSONArray,
+        capture: RootLabReplayCapture? = null) {
         val vosk = context.noBackupFilesDir.resolve("caption-models")
             .resolve(PolishVoskModels.bundle.id).resolve(PolishVoskModels.FOLDER)
         check(vosk.isDirectory) { "install-polish-voice-first" }
@@ -185,6 +204,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                                     deliver(text, elapsed)
                                 }
                             } } finally { intervals += translationStart to clock() }
+                            capture?.outcome(segment, outcome)
                             synchronized(report) {
                                 when (outcome) {
                                     is RootTranslationAttempt.Outcome.Accepted -> {
@@ -217,6 +237,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             try {
                 result("speech_start_ms", began - timeline)
                 fun offer(segment: RootSpeechStream.Segment) {
+                    capture?.offer(segment)
                     if (!queue.offer(Pending(segment, work.mark()))) dropped++
                 }
                 // No sleep: intentionally stresses throughput; this is not live playback or a sync test.
@@ -263,7 +284,8 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                     })
                 }
             }
-            RootTranslationAttempt.requireAccepted(attempts, translated)
+            // Rejections are the subject of this audit, including an all-rejected capture.
+            if (capture == null) RootTranslationAttempt.requireAccepted(attempts, translated)
         }
     }
     companion object {

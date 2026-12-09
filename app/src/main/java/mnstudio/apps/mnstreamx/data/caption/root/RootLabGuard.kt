@@ -30,7 +30,7 @@ internal class RootLabGuard(context: Context, private val report: JSONObject, pr
     private fun ensureActive() {
         failure.get()?.let { error(it) }
         check(!Thread.currentThread().isInterrupted) { "cancelled" }
-        if (mode == RootLabProbePolicy.MODE && SystemClock.elapsedRealtime() - started >= 180000) {
+        if (RootLabProbePolicy.usesReuse(mode) && SystemClock.elapsedRealtime() - started >= 180000) {
             fail("deadline"); error("deadline")
         }
     }
@@ -82,7 +82,7 @@ internal class RootLabGuard(context: Context, private val report: JSONObject, pr
         pss?.let { pssSampleBeganAt + (RootLabProbePolicy.PSS_MAX_AGE_MS - it.ageMillis).coerceAtLeast(0) }
     }
     private fun writeProbeStats() {
-        if (mode != RootLabProbePolicy.MODE) return
+        if (!RootLabProbePolicy.usesReuse(mode)) return
         val stats = probes.stats()
         report.put("memory_guard_policy", RootLabProbePolicy.POLICY)
             .put("memory_guard_sampling", JSONObject().put("snapshot_reuse_limit_ms", RootLabProbePolicy.REUSE_MS)

@@ -49,6 +49,12 @@ class RootLabFailureTest {
         val error = ExecutionException(IllegalArgumentException("https://private.invalid/?key=secret"))
         assertEquals("IllegalArgumentException", RootLabFailure.reason(error))
     }
+    @Test fun replayAuditFailuresExposeFixedCodesWithoutSourceText() {
+        for (code in listOf("fixture-replay-empty", "fixture-replay-input-limit", "fixture-replay-invalid",
+            "fixture-replay-ambiguous", "fixture-replay-incomplete"))
+            assertEquals(code, RootLabFailure.reason(ExecutionException(IllegalStateException(code))))
+        assertEquals("IllegalStateException", RootLabFailure.reason(IllegalStateException("dzień dobry private source")))
+    }
     @Test fun cyclicCausesTerminateWithoutLosingAnAllowedReason() {
         val first = IllegalStateException("projected-rss")
         val second = IllegalArgumentException("private")

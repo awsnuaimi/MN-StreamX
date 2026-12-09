@@ -136,6 +136,11 @@ class ResidentLiveGateTest {
             addProperty("mode", RootLabProbePolicy.MODE)
             addProperty("mt_intra_op_threads", 2); addProperty("combined_rtf", 0.4)
         }.toString())
+        folder.root.resolve("${RootLabReplayPolicy.MODE}.json").writeText(trial().apply {
+            addProperty("mode", RootLabReplayPolicy.MODE)
+            addProperty("mt_intra_op_threads", 2); addProperty("combined_rtf", 0.4)
+            addProperty("replay_completed", true); addProperty("classification", "CONSISTENT")
+        }.toString())
         assertEquals(ResidentActivationReason.SPEED, gate.issue())
         assertEquals(ResidentActivationReason.SPEED,
             assertThrows(ResidentActivationException::class.java) { gate.enable() }.reason)

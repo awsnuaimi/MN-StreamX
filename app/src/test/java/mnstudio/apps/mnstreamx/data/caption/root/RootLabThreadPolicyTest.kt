@@ -15,6 +15,7 @@ class RootLabThreadPolicyTest {
         assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabThreadPolicy.CONTROL_MODE))
         assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabThreadPolicy.CONTINUOUS_MODE))
         assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabProbePolicy.MODE))
+        assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabReplayPolicy.MODE))
     }
 
     @Test fun oldCompletedControlsRemainUsableForOldExperimentsOnly() {

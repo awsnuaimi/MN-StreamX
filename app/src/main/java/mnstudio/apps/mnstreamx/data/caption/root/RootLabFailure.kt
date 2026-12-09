@@ -14,6 +14,8 @@ internal object RootLabFailure {
         "page-eviction-unavailable", "initializer-copy-refused", "run-controls-first", "control-output-mismatch",
         "stop-captions-before-testing", "insufficient-storage", "speech-empty", "translation-all-rejected",
         "translation-outcome-duplicate", "translation-outcome-missing", "translation-rejection-unknown",
+        "fixture-replay-empty", "fixture-replay-input-limit", "fixture-replay-invalid", "fixture-replay-ambiguous",
+        "fixture-replay-incomplete",
         "translation-output-invalid", "translation-output-index", "invalid-resident-lease", "wrong-lease-owner", "inference-still-active")
 
     fun reason(error: Throwable): String {

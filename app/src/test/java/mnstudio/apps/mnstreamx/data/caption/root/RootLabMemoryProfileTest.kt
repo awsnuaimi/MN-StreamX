@@ -14,6 +14,7 @@ class RootLabMemoryProfileTest {
         assertEquals(budgeted, RootLabMemoryProfile.forMode("continuous-budgeted"))
         assertEquals(budgeted, RootLabMemoryProfile.forMode(RootLabThreadPolicy.CONTINUOUS_MODE))
         assertEquals(budgeted, RootLabMemoryProfile.forMode(RootLabProbePolicy.MODE))
+        assertEquals(budgeted, RootLabMemoryProfile.forMode(RootLabReplayPolicy.MODE))
         for (mode in listOf("prepare", "serial-control", "resident-control", "continuous-speech", "live", "",
             "continuous-budgeted-live", RootLabThreadPolicy.CONTROL_MODE, "continuous-budgeted-3t"))
             assertEquals(standard, RootLabMemoryProfile.forMode(mode))

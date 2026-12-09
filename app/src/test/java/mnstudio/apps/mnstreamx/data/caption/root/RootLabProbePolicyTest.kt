@@ -12,6 +12,8 @@ class RootLabProbePolicyTest {
         }
         assertEquals(250L, RootLabProbePolicy.reuseMillis(RootLabProbePolicy.MODE))
         assertEquals(350L, RootLabProbePolicy.pssInterval(RootLabProbePolicy.MODE))
+        assertEquals(250L, RootLabProbePolicy.reuseMillis(RootLabReplayPolicy.MODE))
+        assertEquals(350L, RootLabProbePolicy.pssInterval(RootLabReplayPolicy.MODE))
         assertEquals(500L, RootLabProbePolicy.PSS_MAX_AGE_MS)
     }
     @Test fun admissionsStageRecordsAndPeriodicChecksCannotReuseASnapshot() {

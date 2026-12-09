@@ -7,12 +7,12 @@ internal object RootLabThreadPolicy {
     const val CONTINUOUS_MODE = "continuous-budgeted-2t"
 
     fun intraOpThreads(mode: String): Int = when (mode) {
-        CONTROL_MODE, CONTINUOUS_MODE, RootLabProbePolicy.MODE -> 2
+        CONTROL_MODE, CONTINUOUS_MODE, RootLabProbePolicy.MODE, RootLabReplayPolicy.MODE -> 2
         else -> 1
     }
 
     fun requiredControl(mode: String): String? = when (mode) {
-        CONTINUOUS_MODE, RootLabProbePolicy.MODE -> CONTROL_MODE
+        CONTINUOUS_MODE, RootLabProbePolicy.MODE, RootLabReplayPolicy.MODE -> CONTROL_MODE
         "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE -> "resident-control"
         else -> null
     }

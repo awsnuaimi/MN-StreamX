@@ -52,7 +52,7 @@ class RootCaptionLabActivity : Activity() {
         super.onCreate(savedInstanceState); ensureProcess()
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
         val scroll = ScrollView(this).apply { addView(column) }; setContentView(scroll)
-        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Während Tests 1–5 und 8–10 keine Live-Wiedergabe starten.\nTests 1–4 und 8: 384 MiB RSS. Tests 5, 9 und 10 sowie der freiwillige Live-Test: 448 MiB RSS und 352 MiB PSS. Der Live-Test bleibt bis zur ausdrücklichen Aktivierung aus." }
+        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Während Tests 1–5 und 8–11 keine Live-Wiedergabe starten.\nTests 1–4 und 8: 384 MiB RSS. Tests 5 und 9–11 sowie der freiwillige Live-Test: 448 MiB RSS und 352 MiB PSS. Der Live-Test bleibt bis zur ausdrücklichen Aktivierung aus." }
         column.addView(status)
         for ((label, mode) in listOf("1. Gemeinsamen Gewichtsspeicher vorbereiten" to "prepare",
             "2. Seriellen Vergleich testen" to "serial-control", "3. Neuen Übersetzungskern testen" to "resident-control",
@@ -85,7 +85,7 @@ class RootCaptionLabActivity : Activity() {
             liveChoices += button; column.addView(button)
         }
         column.addView(TextView(this).apply {
-            text = "Experiment mit zwei Rechenthreads nur für die Übersetzung: zuerst Test 8 gegen den gespeicherten seriellen Vergleich (Test 2), danach Test 9 in einem neuen Prozess. Vosk, Audio, Modelle und Speichergrenzen bleiben gleich. Tests 8–10 ersetzen Tests 3 und 5 nicht und schalten den Live-Test nicht frei."
+            text = "Experiment mit zwei Rechenthreads nur für die Übersetzung: zuerst Test 8 gegen den gespeicherten seriellen Vergleich (Test 2), danach Test 9 in einem neuen Prozess. Vosk, Audio, Modelle und Speichergrenzen bleiben gleich. Tests 8–11 ersetzen Tests 3 und 5 nicht und schalten den Live-Test nicht frei."
         })
         for ((label, mode) in listOf(
             "8. Übersetzung mit zwei Threads vergleichen" to RootLabThreadPolicy.CONTROL_MODE,
@@ -101,6 +101,14 @@ class RootCaptionLabActivity : Activity() {
             setOnClickListener { start(RootLabProbePolicy.MODE) }
         }
         choices += probeButton; column.addView(probeButton)
+        column.addView(TextView(this).apply {
+            text = "Test 11: Die feste synthetische Audio-Probe einmal erkennen, danach dieselben erkannten Texte je dreimal mit einem und zwei Übersetzungsthreads prüfen. Auch abgelehnte Texte stehen im Bericht; nur synthetische Texte, keine Live-Aufnahme. Vergleicht gleiche Ergebnisse, nicht deren sprachliche Richtigkeit. Kann etwa 1–2 Minuten dauern. Kein Geschwindigkeitstest und keine Live-Freigabe. Der gespeicherte Vergleich aus Test 8 wird weiterverwendet."
+        })
+        val replayButton = Button(this).apply {
+            text = "11. Gleiche erkannten Texte mit 1/2 MT-Threads prüfen"
+            setOnClickListener { start(RootLabReplayPolicy.MODE) }
+        }
+        choices += replayButton; column.addView(replayButton)
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
         closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }

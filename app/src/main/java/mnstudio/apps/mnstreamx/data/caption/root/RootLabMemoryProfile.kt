@@ -13,7 +13,8 @@ internal object RootLabMemoryProfile {
         BUDGETED(448 * 1024L, 352 * 1024L)
     }
     fun forMode(mode: String): Limits =
-        if (mode == BUDGETED_MODE || mode == RootLabThreadPolicy.CONTINUOUS_MODE || mode == RootLabProbePolicy.MODE) Limits.BUDGETED
+        if (mode in setOf(BUDGETED_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE,
+                RootLabReplayPolicy.MODE)) Limits.BUDGETED
         else Limits.STANDARD
 
     fun refusal(limits: Limits, memory: DirectHybridPolicy.Memory, pssKiB: Long?,
