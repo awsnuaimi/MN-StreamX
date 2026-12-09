@@ -68,7 +68,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             }
         } else {
             require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
-                RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE))
+                RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE))
             check(derived.isDirectory) { "prepare-root-store-first" }
             var runtimeReady = false
             work.measure(Scope.MT_ENGINE_SETUP) {

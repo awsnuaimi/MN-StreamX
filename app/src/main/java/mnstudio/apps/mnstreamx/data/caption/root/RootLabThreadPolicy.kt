@@ -1,18 +1,18 @@
 package mnstudio.apps.mnstreamx.data.caption.root
 
-/** Two explicit lab modes only. The live runner keeps the runtime's one-thread default. */
+/** Explicit lab modes only. The live runner keeps the runtime's one-thread default. */
 internal object RootLabThreadPolicy {
     const val POLICY = "lab-mt-two-threads-v1"
     const val CONTROL_MODE = "resident-control-2t"
     const val CONTINUOUS_MODE = "continuous-budgeted-2t"
 
     fun intraOpThreads(mode: String): Int = when (mode) {
-        CONTROL_MODE, CONTINUOUS_MODE -> 2
+        CONTROL_MODE, CONTINUOUS_MODE, RootLabProbePolicy.MODE -> 2
         else -> 1
     }
 
     fun requiredControl(mode: String): String? = when (mode) {
-        CONTINUOUS_MODE -> CONTROL_MODE
+        CONTINUOUS_MODE, RootLabProbePolicy.MODE -> CONTROL_MODE
         "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE -> "resident-control"
         else -> null
     }
@@ -21,6 +21,6 @@ internal object RootLabThreadPolicy {
         val required = requiredControl(mode) ?: return false
         if (savedMode != required || parity != "passed") return false
         // Historical one-thread controls did not record thread count. Candidate controls must.
-        return if (mode == CONTINUOUS_MODE) threads == 2 else threads == null || threads == 1
+        return if (intraOpThreads(mode) == 2) threads == 2 else threads == null || threads == 1
     }
 }

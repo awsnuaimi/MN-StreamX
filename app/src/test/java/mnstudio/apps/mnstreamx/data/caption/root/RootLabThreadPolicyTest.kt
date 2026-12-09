@@ -14,6 +14,7 @@ class RootLabThreadPolicyTest {
     @Test fun onlyTheExplicitCandidatesRequestTwoTranslationThreads() {
         assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabThreadPolicy.CONTROL_MODE))
         assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabThreadPolicy.CONTINUOUS_MODE))
+        assertEquals(2, RootLabThreadPolicy.intraOpThreads(RootLabProbePolicy.MODE))
     }
 
     @Test fun oldCompletedControlsRemainUsableForOldExperimentsOnly() {
@@ -36,6 +37,8 @@ class RootLabThreadPolicyTest {
         for (parity in listOf(null, "different", "baseline-missing"))
             assertFalse(RootLabThreadPolicy.comparisonReady(mode, comparison, parity, 2))
         assertFalse(RootLabThreadPolicy.comparisonReady(mode, null, "passed", 2))
+        assertTrue(RootLabThreadPolicy.comparisonReady(RootLabProbePolicy.MODE, comparison, "passed", 2))
+        assertFalse(RootLabThreadPolicy.comparisonReady(RootLabProbePolicy.MODE, comparison, "passed", 1))
     }
 
     @Test fun standaloneControlsAndUnknownModesCannotMasqueradeAsCombinedTrials() {
