@@ -5,6 +5,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LivePlaybackHealthRecorderTest {
+    @Test fun rapidZappingRetainsOnlyFourCompactLongFinishedSelections() {
+        var now = 0L
+        val recorder = LivePlaybackHealthRecorder { now }
+        repeat(5) {
+            val s = recorder.begin()
+            now += LivePlaybackHealthRecorder.LONG_SELECTION_MS + it
+            s.finish()
+        }
+        repeat(100) {
+            val s = recorder.begin()
+            now += 100
+            s.finish()
+        }
+        assertEquals(8, recorder.snapshot().size)
+        assertEquals(4, recorder.longSnapshot().size)
+        assertEquals(LivePlaybackHealthRecorder.LONG_SELECTION_MS + 4, recorder.longSnapshot().first().durationMs)
+        recorder.clear()
+        assertTrue(recorder.longSnapshot().isEmpty())
+    }
+
+    @Test fun firstFrameLatencyBelongsToSelectionNotEveryReconnect() {
+        var now = 100L
+        val session = LivePlaybackHealthSession(nowMs = { now })
+        now = 800L
+        assertEquals(700L, session.firstFrame())
+        session.retry()
+        now = 2_000L
+        assertNull(session.firstFrame())
+        assertEquals(700L, session.snapshot().firstFrameMs)
+    }
+
     @Test fun recordsFirstFrameAndNonOverlappingBufferingIntervals() {
         var clock = 1000L
         val recorder = LivePlaybackHealthRecorder { clock }

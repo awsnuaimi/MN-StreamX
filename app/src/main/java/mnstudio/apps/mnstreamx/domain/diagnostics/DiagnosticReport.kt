@@ -23,12 +23,13 @@ object DiagnosticReport {
             appendLine(text.device())
             DiagnosticSummary.rows(snapshot,text).forEach { (name,value) -> appendLine("$name: $value") }
             appendLine("${text.current()}: ${source.name}");appendLine()
-            appendLine("LIVE_STABILITY_SCHEMA | S6 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
+            appendLine("LIVE_STABILITY_SCHEMA | S7 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
             appendLine(text.text("S5.2: الارتباط الزمني ليس سبباً مثبتاً؛ الاستعادة المبكرة لا تغير قيم المخزن أو حدود التحميل.",
                 "S5.2: temporal correlation is not proof of cause; early recovery does not change buffer values or loading limits.",
                 "S5.2: Zeitlicher Zusammenhang ist kein Ursachennachweis; frühe Wiederherstellung ändert weder Pufferwerte noch Ladegrenzen."))
+            if (snapshot.liveSettings == null) appendLine("LIVE_STABILITY_SETTINGS | status=UNAVAILABLE")
             snapshot.liveSettings?.let { settings ->
-                appendLine("LIVE_STABILITY_SETTINGS | format=${settings.format} | buffer=${settings.buffer} | fallback=${settings.fallback} | reconnect=${settings.reconnect}")
+                appendLine("LIVE_STABILITY_SETTINGS | status=AVAILABLE | format=${settings.format} | buffer=${settings.buffer} | fallback=${settings.fallback} | reconnect=${settings.reconnect}")
                 appendLine(text.text("S6: الإعدادات للجهاز؛ تسري عند الاختيار التالي. حماية الموارد وإذن المصدر لا يتغيران.",
                     "S6: device settings apply on the next selection; resource protection and source permission remain active.",
                     "S6: Geräteeinstellungen gelten bei der nächsten Senderwahl; Ressourcen- und Zugriffsschutz bleiben aktiv."))
@@ -69,6 +70,10 @@ object DiagnosticReport {
                     appendLine("  $marker | kind=${e.kind} | at=${e.atMs.reportTime()} | from=${e.from} | to=${e.to} | reason=${e.reason ?: "-"} | blocker=${e.blocker} | code=${e.code} | trial_at=${e.trialAtMs.takeIf { it > 0 }?.reportTime() ?: "-"} | disk=${e.disk ?: "-"} | eligible=${e.eligibleErrors} | pending=${e.pending ?: "-"} | HTTP=${e.httpStatus ?: "-"} | retryable=${e.retryable ?: "-"}")
                 }
                 appendLine()
+            }
+            snapshot.longLiveSelections.take(LivePlaybackHealthRecorder.LONG_LIMIT).forEach { old ->
+                appendLine("LIVE_LONG_SELECTION | duration_ms=${old.durationMs.reportDuration()} | valid_play_ms=${old.validPlayMs?.reportDuration() ?: "-"}" +
+                    " | interruptions=${old.interruptions} | retries=${old.retries} | errors=${old.errors} | format=${old.format ?: "-"} | suspect_n=${old.suspectSamples}")
             }
             snapshot.images?.let { images ->
                 appendLine(ImageDiagnosticReport.title(text));appendLine(ImageDiagnosticReport.note(text))

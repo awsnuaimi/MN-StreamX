@@ -14,7 +14,7 @@ internal class PerformanceRecorder(private val nanoTime: () -> Long = System::na
         require((stage == PerformanceStage.NAV_COMPOSE) == (screen != null))
         val values = windows.getOrPut(Key(stage,screen)) { ArrayDeque() }
         if (values.size == 32) values.removeFirst()
-        values.addLast(Sample(ms.coerceIn(0,600_000),outcome,ms !in 0..600_000))
+        values.add(Sample(ms.coerceIn(0,600_000),outcome,ms !in 0..600_000))
     }
     suspend fun <T> measure(stage: PerformanceStage, block: suspend () -> T): T {
         val start = nanoTime();var outcome = PerformanceOutcome.FAILED
@@ -40,7 +40,8 @@ internal object PerformanceJournal {
 
 /** One pending span per owner. Old frame/disposal callbacks cannot finish a newer span. */
 internal class PerformanceSpans(private val recorder: PerformanceRecorder) {
-    private data class Pending(val ticket: Long, val stage: PerformanceStage, val screen: PerformanceScreen?, val start: Long)
+    private data class Pending(val ticket: Long, val stage: PerformanceStage, val screen: PerformanceScreen?, val start: Long,
+        val gates: MutableSet<PerformanceStage> = mutableSetOf())
     private var serial = 0L
     private var pending: Pending? = null
     @Synchronized fun currentTicket() = pending?.ticket
@@ -48,6 +49,14 @@ internal class PerformanceSpans(private val recorder: PerformanceRecorder) {
         require((stage == PerformanceStage.NAV_COMPOSE) == (screen != null))
         pending?.let { recorder.recordSince(it.stage,it.start,PerformanceOutcome.CANCELLED,it.screen) }
         val ticket = ++serial;pending = Pending(ticket,stage,screen,recorder.now());return ticket
+    }
+    /** A successful composition checkpoint on the same activity clock, at most once per ticket. */
+    @Synchronized fun activityGate(ticket: Long?, gate: PerformanceStage): Boolean {
+        require(gate == PerformanceStage.ACTIVITY_RESET_GATE_READY || gate == PerformanceStage.ACTIVITY_NAV_HOST_READY)
+        val value = pending?.takeIf { it.ticket == ticket && it.stage == PerformanceStage.ACTIVITY_HOME } ?: return false
+        if (!value.gates.add(gate)) return false
+        recorder.recordSince(gate, value.start)
+        return true
     }
     @Synchronized fun finish(ticket: Long?, outcome: PerformanceOutcome = PerformanceOutcome.COMPLETE): Boolean {
         val value = pending?.takeIf { it.ticket == ticket } ?: return false

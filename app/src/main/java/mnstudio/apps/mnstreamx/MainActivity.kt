@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
         val people by profiles.people.collectAsState()
         val contentReady = people.ready && !people.failed && !people.switching && appearance?.profileId == people.catalog.activeId
         SideEffect {
+            LoadTimings.resetGateReady(activityTiming)
             normalSession = true
             appearance?.language?.let(onLanguage)
             if (appearance == null && protection.storageError) onLanguage(HomeLanguage.ARABIC)
@@ -93,6 +94,8 @@ class MainActivity : ComponentActivity() {
                     BackupStartupGate(maintenance,appearance?.language ?: HomeLanguage.ARABIC,backupStartup::retry,
                         protection.storageFailure) {
                         ParentalSessionHost(parental,appearance?.language ?: HomeLanguage.ARABIC,contentReady) { initial, consumed ->
+                            // This measures composition of the host, not visibility or unlocked content.
+                            SideEffect { if (maintenance == BackupMaintenance.READY) LoadTimings.navigationHostReady(activityTiming) }
                             AppNavGraph(startupPlayback,initial,consumed)
                         }
                     }

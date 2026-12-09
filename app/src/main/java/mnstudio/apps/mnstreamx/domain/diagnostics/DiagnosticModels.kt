@@ -35,5 +35,6 @@ data class DiagnosticSnapshot(
     val formatAudit: mnstudio.apps.mnstreamx.domain.performance.FormatAuditSnapshot? = null,
     val appStorage: AppStorageBreakdown? = null,
     val liveSettings: mnstudio.apps.mnstreamx.domain.performance.LiveStabilityPreferences? = null,
-    val runtimeFaults: List<LiveRuntimeFault> = emptyList()
+    val runtimeFaults: List<LiveRuntimeFault> = emptyList(),
+    val longLiveSelections: List<mnstudio.apps.mnstreamx.domain.performance.LiveLongSelectionSummary> = emptyList()
 )

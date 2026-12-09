@@ -1,163 +1,164 @@
 package mnstudio.apps.mnstreamx.player.controller
 
 import android.content.Context
+import mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap
+import mnstudio.apps.mnstreamx.player.caption.CaptionRenderers
+import android.net.Uri
+import android.os.SystemClock
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.util.Util
-import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.TransferListener
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import mnstudio.apps.mnstreamx.data.network.HttpClient
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import mnstudio.apps.mnstreamx.domain.performance.LiveStartupTrace
-import mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter
+import mnstudio.apps.mnstreamx.domain.performance.PerformanceOutcome
 import mnstudio.apps.mnstreamx.domain.performance.PerformanceStage
-import mnstudio.apps.mnstreamx.player.recovery.LiveRecoveryErrors
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import okhttp3.Call
-import okhttp3.Dispatcher
-import okhttp3.EventListener
-import okhttp3.OkHttpClient
-import okhttp3.Response
+import java.util.Locale
 
-/** Live-only transport. Reuses the API connection pool without imposing its finite call timeout. */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal object LiveMediaSourceFactory {
-    internal val client by lazy {
-        HttpClient.create().newBuilder()
-            .dispatcher(Dispatcher())
-            .connectTimeout(8,TimeUnit.SECONDS)
-            .readTimeout(8,TimeUnit.SECONDS)
-            .callTimeout(0,TimeUnit.MILLISECONDS)
-            .followSslRedirects(false)
-            .build()
-    }
+class ExoPlayerManager(context: Context) {
+    private val appContext = context.applicationContext
+    private var captionAudio: CaptionAudioTap? = null
+    private var trace: LiveStartupTrace? = null
+    private var requests: LivePlaybackRequests? = null
+    private var analytics: AnalyticsListener? = null
+    private var hlsTelemetry: mnstudio.apps.mnstreamx.domain.performance.HlsLiveEdgeTelemetry? = null
+    fun configureCaptionAudio(tap: CaptionAudioTap?) { captionAudio = tap }
+    var player: ExoPlayer? = null
+        private set
 
-    fun dataSource(context: Context, trace: LiveStartupTrace, requests: LivePlaybackRequests): DataSource.Factory {
-        val http = OkHttpDataSource.Factory(requests.client)
-            .setUserAgent(System.getProperty("http.agent") ?: Util.getUserAgent(context,"MN StreamX"))
-        // The listener belongs to this media source, never to a mutable global current channel.
-        // Observe actual read invocations, not just silence between transfer callbacks.
-        // Delegation preserves open/close, transfer listeners, URI and response headers.
-        val observedHttp = DataSource.Factory {
-            val upstream = http.createDataSource()
-            val meter = requests.transferMeter
-            if (meter == null) upstream else object : DataSource by upstream {
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                    if (length <= 0) return upstream.read(buffer, offset, length)
-                    val start = meter.readStarted()
-                    return try { upstream.read(buffer, offset, length) }
-                    finally { meter.readFinished(start) }
-                }
-            }
+    fun initialize() {
+        if (player != null) return
+        val builder = captionAudio?.let { ExoPlayer.Builder(appContext, CaptionRenderers(appContext, it)) }
+            ?: ExoPlayer.Builder(appContext)
+        player = builder.setLoadControl(LiveLoadControl()).build().apply {
+            setAudioAttributes(AudioAttributes.DEFAULT, true)
+            setHandleAudioBecomingNoisy(true)
         }
-        return DefaultDataSource.Factory(context, observedHttp).setTransferListener(object : TransferListener {
-            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
-            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                if (isNetwork) {
-                    requests.transferMeter?.start()
-                    trace.reached(PerformanceStage.LIVE_HTTP_OPEN)
-                }
-            }
-            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
-                if (isNetwork && bytesTransferred > 0) {
-                    requests.transferMeter?.bytes(bytesTransferred)
-                    trace.reached(PerformanceStage.LIVE_FIRST_BYTE)
-                }
-            }
-            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                if (isNetwork) requests.transferMeter?.end()
-            }
-        })
     }
 
-    fun create(context: Context, trace: LiveStartupTrace, requests: LivePlaybackRequests) =
-        DefaultMediaSourceFactory(dataSource(context, trace, requests)).setLoadErrorHandlingPolicy(LiveLoadErrorPolicy)
-}
+    fun play(
+        url: String,
+        mediaId: String = "",
+        title: String? = null,
+        autoPlay: Boolean = true,
+        onHttpOpen: () -> Unit = {}
+    ) = play(url, mediaId, title, autoPlay, bufferAttempt = null, onHttpOpen = onHttpOpen)
 
-/** Owns the HTTP calls of one media source through the end of their response bodies. */
-internal class LivePlaybackRequests(
-    baseClient: OkHttpClient = LiveMediaSourceFactory.client,
-    val transferMeter: LiveTransferMeter? = null
-) {
-    private val lock = Any()
-    // This map already owned each live call; add only its timing, no URL or headers.
-    private class CallTiming(val startedAt: Long, var headersSeen: Boolean = false, var lastHeadersAt: Long? = null)
-    private val activeCalls = mutableMapOf<Call, CallTiming>()
-    private fun nowMs() = System.nanoTime() / 1_000_000L
-    private var retired = false
-
-    val client = baseClient.newBuilder()
-        .eventListener(object : EventListener() {
-            override fun callStart(call: Call) {
-                val cancel = synchronized(lock) {
-                    if (retired) true else {
-                        activeCalls[call] = CallTiming(nowMs())
-                        false
+    internal fun play(
+        url: String,
+        mediaId: String,
+        title: String?,
+        autoPlay: Boolean,
+        bufferAttempt: LiveBufferAttempt?,
+        onHttpOpen: () -> Unit,
+        transferMeter: mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter? = null,
+        onFirstFrame: () -> Unit = {}
+    ) {
+        initialize()
+        retireAttempt()
+        hlsTelemetry = bufferAttempt?.hls
+        captionAudio?.sourceLanguage(null)
+        val attemptStartMs = SystemClock.elapsedRealtime()
+        val current = LiveStartupTrace(onHttpOpen = onHttpOpen).also { trace = it }
+        val attemptRequests = LivePlaybackRequests(transferMeter = transferMeter).also { requests = it }
+        val uri = Uri.parse(url)
+        val output = if (uri.isHierarchical) uri.getQueryParameter("output")?.lowercase(Locale.ROOT) else null
+        val item = MediaItem.Builder().setUri(uri).setMediaId(mediaId).apply {
+            if (title != null) setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+            if (output == "m3u8" || output == "hls") setMimeType(MimeTypes.APPLICATION_M3U8)
+            if (bufferAttempt != null) setTag(bufferAttempt)
+        }.build()
+        player?.apply {
+            analytics?.let(::removeAnalyticsListener)
+            analytics = object : AnalyticsListener {
+                private fun owns(event: AnalyticsListener.EventTime): Boolean {
+                    if (trace !== current || event.windowIndex !in 0 until event.timeline.windowCount) return false
+                    return event.timeline.getWindow(event.windowIndex,Timeline.Window()).mediaItem.mediaId == mediaId
+                }
+                override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+                    if (!owns(eventTime)) return
+                    if (mediaLoadData.dataType == C.DATA_TYPE_MANIFEST || mediaLoadData.dataType == C.DATA_TYPE_MEDIA) {
+                        bufferAttempt?.hls?.loadCompleted(mediaLoadData.dataType == C.DATA_TYPE_MANIFEST,
+                            loadEventInfo.elapsedRealtimeMs, loadEventInfo.loadDurationMs)
                     }
                 }
-                if (cancel) call.cancel()
-            }
-
-            override fun responseHeadersEnd(call: Call, response: Response) {
-                synchronized(lock) {
-                    val timing = activeCalls[call] ?: return
-                    val now = nowMs()
-                    timing.lastHeadersAt = now
-                    if (!timing.headersSeen) {
-                        timing.headersSeen = true
-                        transferMeter?.responseHeaders(now - timing.startedAt)
+                override fun onLoadCanceled(eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+                    if (owns(eventTime) && mediaLoadData.dataType == C.DATA_TYPE_MANIFEST) {
+                        bufferAttempt?.hls?.manifestUnsuccessful(loadEventInfo.loadDurationMs, cancelled = true)
                     }
                 }
-            }
-
-            override fun callEnd(call: Call) = remove(call, true)
-
-            override fun callFailed(call: Call, ioe: IOException) = remove(call, false)
-
-            private fun remove(call: Call, completed: Boolean) {
-                synchronized(lock) {
-                    val timing = activeCalls.remove(call) ?: return
-                    val now = nowMs()
-                    if (!timing.headersSeen) transferMeter?.endedWithoutHeaders(now - timing.startedAt)
-                    else if (completed) timing.lastHeadersAt?.let { transferMeter?.afterHeadersCompleted(now - it) }
-                    Unit
+                override fun onLoadError(eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData,
+                    error: java.io.IOException, wasCanceled: Boolean) {
+                    if (owns(eventTime) && mediaLoadData.dataType == C.DATA_TYPE_MANIFEST) {
+                        // Error callbacks count failed loads even when Media3 decides to retry them.
+                        bufferAttempt?.hls?.manifestUnsuccessful(loadEventInfo.loadDurationMs, cancelled = false)
+                    }
                 }
-            }
-        })
-        .build()
-
-    fun cancel() {
-        val calls = synchronized(lock) {
-            if (retired) return
-            retired = true
-            activeCalls.keys.toList().also { activeCalls.clear() }
+                override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
+                    if (owns(eventTime) && !tracks.isEmpty) {
+                        current.reached(PerformanceStage.LIVE_TRACKS_READY)
+                        val audio = tracks.groups.firstOrNull { group ->
+                            group.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && group.isSelected
+                        }
+                        val selected = audio?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)
+                            ?.let { group.getTrackFormat(it).language } }
+                        captionAudio?.sourceLanguage(selected)
+                    }
+                }
+                override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+                    if (owns(eventTime) && state == Player.STATE_READY) current.reached(PerformanceStage.LIVE_PLAYER_READY)
+                }
+                override fun onRenderedFirstFrame(
+                    eventTime: AnalyticsListener.EventTime,
+                    output: Any,
+                    renderTimeMs: Long
+                ) {
+                    val owned = owns(eventTime) && eventTime.mediaPeriodId != null &&
+                        this@ExoPlayerManager.player?.currentMediaItem?.mediaId == mediaId
+                    if (current.acceptFirstFrame(owned, renderTimeMs, attemptStartMs)) onFirstFrame()
+                }
+                override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+                    if (owns(eventTime)) current.close(PerformanceOutcome.FAILED)
+                }
+            }.also(::addAnalyticsListener)
+            playWhenReady = autoPlay
+            setMediaSource(LiveMediaSourceFactory.create(appContext, current, attemptRequests).createMediaSource(item))
+            prepare()
         }
-        transferMeter?.close()
-        calls.forEach(Call::cancel)
     }
-}
 
-/** Let the live session handle selected HTTP retries and server cooldowns. */
-@androidx.annotation.OptIn(UnstableApi::class)
-internal object LiveLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (requiresSessionRecovery(loadErrorInfo)) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+    internal fun retireAttempt(outcome: PerformanceOutcome = PerformanceOutcome.CANCELLED) {
+        hlsTelemetry?.close()
+        hlsTelemetry = null
+        trace?.close(outcome)
+        trace = null
+        val retired = requests
+        requests = null
+        retired?.cancel()
+    }
 
-    override fun getFallbackSelectionFor(
-        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
-        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
-    ): LoadErrorHandlingPolicy.FallbackSelection? =
-        if (requiresSessionRecovery(loadErrorInfo)) null else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+    fun pause() { player?.pause() }
+    fun resume() { player?.play() }
+    fun stop() { retireAttempt();player?.stop() }
+    fun isPlaying(): Boolean = player?.isPlaying == true
 
-    private fun requiresSessionRecovery(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Boolean {
-        val http = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException ?: return false
-        return LiveRecoveryErrors.shouldDeferHttpRetry(http)
+    fun release() {
+        retireAttempt()
+        analytics?.let { player?.removeAnalyticsListener(it) };analytics = null
+        player?.release()
+        player = null
     }
 }

@@ -195,9 +195,12 @@ internal class LivePlaybackHealthSession(
         closeBuffer(nowMs())
     }
 
-    @Synchronized fun firstFrame() {
-        if (endedAt != null || firstFrameAt != null) return
-        firstFrameAt = nowMs()
+    /** Return the selection latency once, even if a later attempt renders another first frame. */
+    @Synchronized fun firstFrame(): Long? {
+        if (endedAt != null || firstFrameAt != null) return null
+        val now = nowMs()
+        firstFrameAt = now
+        return elapsed(startedAt, now)
     }
 
     @Synchronized fun retry() {
@@ -462,9 +465,15 @@ internal class LivePlaybackHealthSession(
     }
 }
 
-/** Fixed eight-session window with bounded interruption history per session. */
+/** Compact, non-identifying summary of an evicted finished long selection. */
+data class LiveLongSelectionSummary(val durationMs: Long, val validPlayMs: Long?,
+    val interruptions: Int, val retries: Int, val errors: Int, val format: LiveStreamFormatHint?,
+    val suspectSamples: Int)
+
+/** Fixed eight-session window plus four compact summaries of evicted long selections. */
 internal class LivePlaybackHealthRecorder(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private val sessions = ArrayDeque<LivePlaybackHealthSession>()
+    private val longSelections = ArrayDeque<LiveLongSelectionSummary>()
 
     @Synchronized fun begin(history: LivePlaybackHistorySink? = null,
         identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null,
@@ -472,14 +481,28 @@ internal class LivePlaybackHealthRecorder(private val nowMs: () -> Long = { Syst
         val session = LivePlaybackHealthSession(nowMs, history = history, stabilityIdentity = identity,
             memorySink = memory, captionTap = captionTap, bufferDecision = bufferDecision)
         sessions.addFirst(session)
-        while (sessions.size > LIMIT) sessions.removeLast()
+        while (sessions.size > LIMIT) {
+            val evicted = sessions.removeLast().snapshot()
+            if (evicted.finished && evicted.durationMs >= LONG_SELECTION_MS) {
+                longSelections.addFirst(LiveLongSelectionSummary(evicted.durationMs,
+                    evicted.stabilityEvidence?.validPlayMs, evicted.interruptionCount,
+                    evicted.recoveryAttempts, evicted.playerErrors, evicted.streamDetail?.format,
+                    evicted.streamDetail?.suspiciousBufferSamples ?: 0))
+                while (longSelections.size > LONG_LIMIT) longSelections.removeLast()
+            }
+        }
         return session
     }
 
     @Synchronized fun snapshot(): List<LivePlaybackHealthSummary> = sessions.map { it.snapshot() }
-    @Synchronized fun clear() = sessions.clear()
+    @Synchronized fun longSnapshot(): List<LiveLongSelectionSummary> = longSelections.toList()
+    @Synchronized fun clear() { sessions.clear(); longSelections.clear() }
 
-    companion object { const val LIMIT = 8 }
+    companion object {
+        const val LIMIT = 8
+        const val LONG_LIMIT = 4
+        const val LONG_SELECTION_MS = 30 * 60 * 1_000L
+    }
 }
 
 internal object LivePlaybackHealthJournal {
@@ -490,6 +513,7 @@ internal object LivePlaybackHealthJournal {
     fun begin(identity: StabilityIdentity? = null, memory: StabilityMemorySink? = null, captionTap: Boolean = false,
         bufferDecision: AdaptiveBufferDecision? = null) = recorder.begin(history, identity, memory, captionTap, bufferDecision)
     fun snapshot(): List<LivePlaybackHealthSummary> = recorder.snapshot()
+    fun longSnapshot(): List<LiveLongSelectionSummary> = recorder.longSnapshot()
     fun clear() {
         recorder.clear()
         history?.clear()

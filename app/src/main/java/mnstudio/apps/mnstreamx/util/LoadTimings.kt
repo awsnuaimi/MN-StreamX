@@ -19,6 +19,8 @@ internal object LoadTimings {
 
     fun beginActivity() = activity.start(PerformanceStage.ACTIVITY_HOME)
     fun activityTicket() = activity.currentTicket()
+    fun resetGateReady(ticket: Long?) { activity.activityGate(ticket, PerformanceStage.ACTIVITY_RESET_GATE_READY) }
+    fun navigationHostReady(ticket: Long?) { activity.activityGate(ticket, PerformanceStage.ACTIVITY_NAV_HOST_READY) }
     fun homeDrawn(ticket: Long?) { activity.finish(ticket) }
     fun cancelActivity(ticket: Long?) { activity.finish(ticket,PerformanceOutcome.CANCELLED) }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import mnstudio.apps.mnstreamx.player.caption.CaptionAudioTap
 import mnstudio.apps.mnstreamx.player.caption.CaptionRenderers
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -60,12 +61,14 @@ class ExoPlayerManager(context: Context) {
         autoPlay: Boolean,
         bufferAttempt: LiveBufferAttempt?,
         onHttpOpen: () -> Unit,
-        transferMeter: mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter? = null
+        transferMeter: mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter? = null,
+        onFirstFrame: () -> Unit = {}
     ) {
         initialize()
         retireAttempt()
         hlsTelemetry = bufferAttempt?.hls
         captionAudio?.sourceLanguage(null)
+        val attemptStartMs = SystemClock.elapsedRealtime()
         val current = LiveStartupTrace(onHttpOpen = onHttpOpen).also { trace = it }
         val attemptRequests = LivePlaybackRequests(transferMeter = transferMeter).also { requests = it }
         val uri = Uri.parse(url)
@@ -123,7 +126,9 @@ class ExoPlayerManager(context: Context) {
                     output: Any,
                     renderTimeMs: Long
                 ) {
-                    if (owns(eventTime)) current.reached(PerformanceStage.LIVE_ATTEMPT_FIRST_FRAME)
+                    val owned = owns(eventTime) && eventTime.mediaPeriodId != null &&
+                        this@ExoPlayerManager.player?.currentMediaItem?.mediaId == mediaId
+                    if (current.acceptFirstFrame(owned, renderTimeMs, attemptStartMs)) onFirstFrame()
                 }
                 override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
                     if (owns(eventTime)) current.close(PerformanceOutcome.FAILED)

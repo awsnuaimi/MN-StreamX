@@ -195,7 +195,8 @@ class LiveStreamTelemetryTest {
         PerformanceStage.entries.filter { it != PerformanceStage.NAV_COMPOSE }.forEach { recorder.recordMillis(it, 600_000) }
         PerformanceScreen.entries.forEach { recorder.recordMillis(PerformanceStage.NAV_COMPOSE, 600_000, screen = it) }
         val snapshot = diagnosticSnapshot().copy(liveHealth = List(8) { live.copy(preferences = LiveStabilityPreferences()) }, performance = recorder.snapshot(),
-            liveSettings = LiveStabilityPreferences(),
+            liveSettings = LiveStabilityPreferences(LiveFormatPreferenceMode.PREFER_HLS, LiveBufferPreferenceMode.MAXIMUM, false, true),
+            longLiveSelections = List(4) { LiveLongSelectionSummary(14_400_000, 14_380_000, 1, 1, 1, LiveStreamFormatHint.TS, 0) },
             runtimeFaults = List(8) { LiveRuntimeFault(1_800_000_000_000L, LiveRuntimeCause.ILLEGAL_STATE,
                 LiveRuntimeState.BUFFERING, 310_000, false, true, true, true, true, LiveRuntimeCodec.HEVC) },
             formatAudit = FormatAuditSnapshot(events = List(32) { index ->
@@ -216,11 +217,12 @@ class LiveStreamTelemetryTest {
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())
                 assertTrue(report.contains("LIVE_FORMAT_HISTORY |"))
-                assertTrue("$lang: S6 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S6 | format_audit=true | storage_scan=true"))
+                assertTrue("$lang: S7 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S7 | format_audit=true | storage_scan=true"))
                 assertEquals(8, Regex("LIVE_BUFFER_INTEGRITY_GUARD [|]").findAll(report).count())
                 assertTrue(report.contains("APP_STORAGE_BREAKDOWN |"))
                 assertTrue(report.contains("APP_STORAGE_DETAILS |"))
-                assertTrue(report.contains("LIVE_STABILITY_SETTINGS |"))
+                assertTrue(report.contains("LIVE_STABILITY_SETTINGS | status=AVAILABLE | format=PREFER_HLS | buffer=MAXIMUM | fallback=false | reconnect=true"))
+                assertEquals(4, Regex("LIVE_LONG_SELECTION [|]").findAll(report).count())
                 assertEquals(8, Regex("LIVE_RUNTIME_CHECK [|]").findAll(report).count())
                 assertEquals(8, Regex("LIVE_SELECTION_SETTINGS [|]").findAll(report).count())
                 assertTrue(report.contains("LIVE_FORMAT_MEMORY_READ |"))

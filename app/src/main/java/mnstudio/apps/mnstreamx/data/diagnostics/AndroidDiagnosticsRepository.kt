@@ -2,6 +2,7 @@ package mnstudio.apps.mnstreamx.data.diagnostics
 
 import android.content.Context
 import mnstudio.apps.mnstreamx.data.network.HttpClient
+import mnstudio.apps.mnstreamx.data.datastore.DeviceLiveStabilitySettings
 import mnstudio.apps.mnstreamx.domain.diagnostics.*
 import mnstudio.apps.mnstreamx.domain.model.*
 import mnstudio.apps.mnstreamx.domain.repository.DiagnosticsRepository
@@ -40,7 +41,10 @@ internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepos
         performance = PerformanceJournal.snapshot(),
         images = ImageDiagnostics.read(app),
         liveHealth = LivePlaybackHealthJournal.snapshot(),
+        longLiveSelections = LivePlaybackHealthJournal.longSnapshot(),
         savedLiveInterruptions = liveHistory.snapshot(),
+        liveSettings = try { DeviceLiveStabilitySettings.forApp(app).read() } catch (_: RuntimeException) { null },
+        runtimeFaults = LiveRuntimeFaults.snapshot(),
         residentCaption = ResidentLiveAttempt.read(app.noBackupFilesDir.resolve("root-caption-lab")
             .resolve(ResidentLiveAttempt.FILE_NAME)),
         residentTrialArmed = ResidentLiveGate(app.noBackupFilesDir.resolve("root-caption-lab"))

@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PerformanceSpansTest {
+    @Test fun startupMilestonesUseSameClockAndRejectOldTickets() {
+        var now = 0L; val recorder = PerformanceRecorder { now }; val spans = PerformanceSpans(recorder)
+        val old = spans.start(PerformanceStage.ACTIVITY_HOME)
+        now = 1_000_000L
+        val current = spans.start(PerformanceStage.ACTIVITY_HOME)
+        now = 3_000_000L
+        assertFalse(spans.activityGate(old, PerformanceStage.ACTIVITY_RESET_GATE_READY))
+        assertTrue(spans.activityGate(current, PerformanceStage.ACTIVITY_RESET_GATE_READY))
+        assertFalse(spans.activityGate(current, PerformanceStage.ACTIVITY_RESET_GATE_READY))
+        now = 8_000_000L
+        assertTrue(spans.activityGate(current, PerformanceStage.ACTIVITY_NAV_HOST_READY))
+        now = 10_000_000L
+        assertTrue(spans.finish(current))
+        assertFalse(spans.activityGate(current, PerformanceStage.ACTIVITY_NAV_HOST_READY))
+        val rows = recorder.snapshot().associateBy { it.stage }
+        assertEquals(2L, rows.getValue(PerformanceStage.ACTIVITY_RESET_GATE_READY).lastMs)
+        assertEquals(7L, rows.getValue(PerformanceStage.ACTIVITY_NAV_HOST_READY).lastMs)
+        assertEquals(9L, rows.getValue(PerformanceStage.ACTIVITY_HOME).lastMs)
+    }
+
     @Test fun oldDrawAndDisposalCallbacksCannotFinishANewerActivitySpan() {
         var now = 0L;val recorder = PerformanceRecorder { now };val spans = PerformanceSpans(recorder)
         val old = spans.start(PerformanceStage.ACTIVITY_HOME);now = 2_000_000

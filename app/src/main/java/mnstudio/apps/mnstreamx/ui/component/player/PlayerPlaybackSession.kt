@@ -295,11 +295,18 @@ internal class PlayerPlaybackSession(
         val integrity = LiveBufferIntegrityGuard()
         var startupSeekPending = false
         measurement.setStreamFormat(streamFormat)
-        val startedAt = System.nanoTime()
         var firstFrameRecorded = false
         var firstProgressReported = false
+        var startedNotified = false
+        var attemptTransfer: mnstudio.apps.mnstreamx.domain.performance.LiveTransferMeter? = null
         fun ownsAttempt() = started && generation == request && player === created && isSelected(selected)
         fun isCurrent() = ownsAttempt() && created.currentMediaItem?.mediaId == mediaId
+        fun notifyStarted() {
+            if (!startedNotified && isCurrent()) {
+                startedNotified = true
+                onStarted(selected, mediaId)
+            }
+        }
 
         // The selected attempt may still need recovery after Media3 clears its current item.
         fun observePlayback() = scope.launch {
@@ -376,7 +383,12 @@ internal class PlayerPlaybackSession(
                 videoCounters?.ensureUpdated()
                 val renderedFrames = videoCounters?.renderedOutputBufferCount ?: 0
                 val previousFrames = if (videoCounters === previousVideoCounters) previousRenderedFrames else 0
-                val videoAdvanced = firstFrameRecorded && renderedFrames > previousFrames
+                // A missing/unattributable Analytics frame must not cause a false watchdog.
+                // Require a delta on the SAME decoder counter across two current-item samples,
+                // plus bytes from this source, before accepting progress without a frame event.
+                val currentDecoderProgress = videoCounters != null && videoCounters === previousVideoCounters &&
+                    renderedFrames > previousRenderedFrames && (attemptTransfer?.snapshot()?.bytes ?: 0L) > 0L
+                val videoAdvanced = (firstFrameRecorded && renderedFrames > previousFrames) || currentDecoderProgress
                 val outputAdvanced = if (videoSelected) videoAdvanced else tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
                 if (position > previousPosition && outputAdvanced) {
                     measurement.observeOutput(true)
@@ -393,6 +405,7 @@ internal class PlayerPlaybackSession(
                         firstProgressReported = true
                         measurement.formatOutputProgress()
                         hls.finishStartup()
+                        if (videoSelected) notifyStarted()
                         onError(selected, null)
                     }
                 } else {
@@ -441,15 +454,6 @@ internal class PlayerPlaybackSession(
                 }
             }
 
-            override fun onRenderedFirstFrame() {
-                if (!isCurrent() || firstFrameRecorded) return
-                firstFrameRecorded = true
-                hls.finishStartup()
-                startupSeekPending = false
-                health?.firstFrame()
-                LoadTimings.recordSince(LoadTimings.Stage.FIRST_FRAME, startedAt)
-                onStarted(selected, mediaId)
-            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!isCurrent()) return
                 val buffering = playbackState == Player.STATE_BUFFERING
@@ -506,8 +510,19 @@ internal class PlayerPlaybackSession(
             bufferAttempt = attempt
             auditLastStarted = streamFormat
             formatAudit.start(auditFrom, streamFormat, afterFormat.reason)
+            val transfer = measurement.newTransferAttempt().also { attemptTransfer = it }
             controller.playUrl(actualUrl, mediaId, selected.name, playWhenReady, attempt,
-                measurement.newTransferAttempt()) {
+                transfer, onFirstFrame = {
+                    if (isCurrent() && !firstFrameRecorded) {
+                        firstFrameRecorded = true
+                        hls.finishStartup()
+                        startupSeekPending = false
+                        measurement.firstFrame()?.let { elapsed ->
+                            LoadTimings.recordMillis(LoadTimings.Stage.FIRST_FRAME, elapsed)
+                        }
+                        notifyStarted()
+                    }
+                }) {
                 if (automatic) scope.launch {
                     if (isCurrent()) measurement.httpOpened()
                 }
