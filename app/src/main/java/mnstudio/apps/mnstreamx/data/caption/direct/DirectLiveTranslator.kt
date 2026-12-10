@@ -14,6 +14,7 @@ import mnstudio.apps.mnstreamx.domain.caption.CaptionResourcePolicy
 import mnstudio.apps.mnstreamx.domain.model.CaptionStage
 import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
 import mnstudio.apps.mnstreamx.domain.repository.CaptionTranslator
+import mnstudio.apps.mnstreamx.data.caption.NativeWhisper
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -50,24 +51,36 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
         progress(100)
     }
 
-    private data class Memory(val info: ActivityManager.MemoryInfo, val rss: Long)
-    private fun memory(): Memory {
+    private fun memory(): DirectSerialMemoryGate.Sample {
         val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
         val rss = checkNotNull(DirectLabPolicy.memoryKb(File("/proc/self/status").readText(), "VmRSS"))
-        return Memory(info, rss)
+        return DirectSerialMemoryGate.Sample(rss, info.availMem, info.threshold, info.lowMemory)
     }
 
-    private fun guard(memory: Memory, extraMiB: Long) {
-        val info = memory.info
-        if (memory.rss <= DirectLivePolicy.RSS_LIMIT_KIB &&
-            DirectLabPolicy.admitted(info.availMem, info.threshold, info.lowMemory, extraMiB)) return
+    private fun trimNative(): Boolean = try {
+        NativeWhisper().trimMemory(); true
+    } catch (_: LinkageError) { false }
+
+    private fun guard(probe: DirectSerialMemoryGate.Probe, elapsed: Long) {
+        val memory = probe.after
+        if (probe.trimAttempted) {
+            CaptionDiagnosticJournal.record("DIRECT_RECLAIM_PHASE", elapsed,
+                "stage=${probe.stage.name},ok=${probe.trimCompleted}")
+            CaptionDiagnosticJournal.record("DIRECT_RECLAIM_FREE", 0,
+                "before_mb=${probe.before.availableBytes / DirectLabPolicy.MIB},after_mb=${memory.availableBytes / DirectLabPolicy.MIB}")
+            CaptionDiagnosticJournal.record("DIRECT_RECLAIM_RSS", 0,
+                "before_mb=${probe.before.rssKiB / 1024},after_mb=${memory.rssKiB / 1024}")
+        }
+        val reason = probe.reason ?: return
+        CaptionDiagnosticJournal.record("DIRECT_MEMORY_PHASE", 0,
+            "stage=${probe.stage.name},extra_mb=${probe.extraMiB},reason=${reason.name}")
         CaptionDiagnosticJournal.record("DIRECT_MEMORY", 0,
-            "rss_mb=${memory.rss / 1024},available_mb=${info.availMem / DirectLabPolicy.MIB}")
-        val required = maxOf(96 * DirectLabPolicy.MIB, info.threshold.coerceAtLeast(0)) + extraMiB * DirectLabPolicy.MIB
+            "rss_mb=${memory.rssKiB / 1024},available_mb=${memory.availableBytes / DirectLabPolicy.MIB}")
         throw CaptionMemoryException(CaptionResourceCheck(false,
-            if (info.lowMemory) CaptionStatus.MEMORY_PRESSURE else CaptionStatus.LOW_MEMORY,
-            info.availMem / DirectLabPolicy.MIB, CaptionResourcePolicy.ceilingMb(required),
-            CaptionStage.TRANSLATION, CaptionResourcePolicy.ceilingMb(info.threshold.coerceAtLeast(0)), info.lowMemory))
+            if (memory.low) CaptionStatus.MEMORY_PRESSURE else CaptionStatus.LOW_MEMORY,
+            memory.availableBytes / DirectLabPolicy.MIB,
+            if (probe.hasFreeRamBudget) CaptionResourcePolicy.ceilingMb(probe.requiredBytes) else null,
+            CaptionStage.TRANSLATION, CaptionResourcePolicy.ceilingMb(memory.thresholdBytes.coerceAtLeast(0)), memory.low))
     }
 
     override suspend fun translate(text: String): String = translateBatch(listOf(text)).single()
@@ -79,68 +92,79 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
         val started = SystemClock.elapsedRealtime()
         var previous = ""
         var sampled = Long.MIN_VALUE
-        fun checkpoint(stage: String, extra: Long) {
+        fun checkCall() {
             coroutine.ensureActive()
             if (cancelled.get()) throw CancellationException("Caption stopped")
-            val now = SystemClock.elapsedRealtime()
-            val elapsed = now - started
+            val elapsed = SystemClock.elapsedRealtime() - started
             if (elapsed >= DirectLivePolicy.DEADLINE_MS) {
                 CaptionDiagnosticJournal.record("DIRECT_DEADLINE", elapsed, "reason=budget")
                 throw CaptionDeadlineException(CaptionStage.TRANSLATION, elapsed, DirectLivePolicy.DEADLINE_MS)
             }
+        }
+        val serialMemory = DirectSerialMemoryGate(::memory, ::trimNative, ::checkCall)
+        fun checkpoint(stage: String, extra: Long) {
+            checkCall()
+            val now = SystemClock.elapsedRealtime()
             if (stage != previous || sampled == Long.MIN_VALUE || now - sampled >= 250) {
                 previous = stage; sampled = now
-                guard(memory(), extra)
+                val probe = serialMemory.check(stage, extra)
+                guard(probe, SystemClock.elapsedRealtime() - now)
             }
         }
-        val chunks = texts.flatMapIndexed { index, text ->
-            // Reject only the malformed utterance, not the whole live session.
-            val parts = try { DirectLivePolicy.chunks(text) }
-            catch (_: IllegalArgumentException) {
-                CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=input_limit")
-                emptyList()
-            }
-            parts.map { index to it }
-        }
-        if (chunks.isEmpty()) return List(texts.size) { "" }
-        checkpoint("admission", 256)
-        checkpoint("tokenizer", 64)
-        val results = List(texts.size) { ArrayList<String>() }
-        val tokenizerStarted = SystemClock.elapsedRealtime()
-        DirectLabEngine(folder, ::checkpoint).use { engine ->
-            CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
-            var offset = 0
-            while (offset < chunks.size) {
-                checkpoint("group-start", 0)
-                val available = memory()
-                val size = DirectLivePolicy.groupSize(chunks.size - offset, available.info.availMem, available.rss)
-                val batch = chunks.subList(offset, offset + size).map { it.second }
-                val output = arrayOfNulls<String>(size)
-                val begin = SystemClock.elapsedRealtime()
-                engine.translate(batch, onRejected = { index, reason ->
-                    check(index in output.indices && output[index] == null)
-                    output[index] = ""
-                    CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
-                }) { index, value, _ ->
-                    check(index in output.indices && output[index] == null)
-                    output[index] = value
+        try {
+            val chunks = texts.flatMapIndexed { index, text ->
+                // Reject only the malformed utterance, not the whole live session.
+                val parts = try { DirectLivePolicy.chunks(text) }
+                catch (_: IllegalArgumentException) {
+                    CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=input_limit")
+                    emptyList()
                 }
-                checkpoint("group-done", 0)
-                output.forEachIndexed { index, value ->
-                    results[chunks[offset + index].first].add(checkNotNull(value))
-                }
-                offset += size
-                CaptionDiagnosticJournal.record("DIRECT_BATCH", SystemClock.elapsedRealtime() - begin, "size=$size")
+                parts.map { index to it }
             }
-        }
-        checkpoint("finished", 0)
-        return results.map { parts ->
-            // Do not cache a partially rejected utterance as a complete translation.
-            val translated = if (parts.any { it.isBlank() }) "" else parts.joinToString(" ")
-            if (translated.length > 2000) {
-                CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=output_limit")
-                ""
-            } else translated
+            if (chunks.isEmpty()) return List(texts.size) { "" }
+            checkpoint("admission", 256)
+            checkpoint("tokenizer", 64)
+            val results = List(texts.size) { ArrayList<String>() }
+            val tokenizerStarted = SystemClock.elapsedRealtime()
+            DirectLabEngine(folder, ::checkpoint).use { engine ->
+                CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
+                var offset = 0
+                while (offset < chunks.size) {
+                    checkpoint("group-start", 0)
+                    val available = memory()
+                    val size = DirectLivePolicy.groupSize(chunks.size - offset, available.availableBytes, available.rssKiB)
+                    val batch = chunks.subList(offset, offset + size).map { it.second }
+                    val output = arrayOfNulls<String>(size)
+                    val begin = SystemClock.elapsedRealtime()
+                    engine.translate(batch, onRejected = { index, reason ->
+                        check(index in output.indices && output[index] == null)
+                        output[index] = ""
+                        CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
+                    }) { index, value, _ ->
+                        check(index in output.indices && output[index] == null)
+                        output[index] = value
+                    }
+                    checkpoint("group-done", 0)
+                    output.forEachIndexed { index, value ->
+                        results[chunks[offset + index].first].add(checkNotNull(value))
+                    }
+                    offset += size
+                    CaptionDiagnosticJournal.record("DIRECT_BATCH", SystemClock.elapsedRealtime() - begin, "size=$size")
+                }
+            }
+            checkpoint("finished", 0)
+            return results.map { parts ->
+                // Do not cache a partially rejected utterance as a complete translation.
+                val translated = if (parts.any { it.isBlank() }) "" else parts.joinToString(" ")
+                if (translated.length > 2000) {
+                    CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=output_limit")
+                    ""
+                } else translated
+            }
+        } finally {
+            // All serial engine/session/result/codec owners have unwound before
+            // purging unused allocator pages. Cleanup must not mask a primary failure.
+            runCatching { trimNative() }
         }
     }
 
