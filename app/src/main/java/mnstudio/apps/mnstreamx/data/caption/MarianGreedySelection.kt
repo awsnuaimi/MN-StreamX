@@ -23,6 +23,19 @@ internal object MarianGreedySelection {
     fun choose(scores: FloatBuffer, vocabulary: Int, pad: Long, start: Long, history: List<Long>): Choice {
         require(vocabulary > 0 && scores.remaining() >= vocabulary)
         val offset = scores.limit() - vocabulary
+        return chooseFrom(vocabulary, pad, start, history) { scores.get(offset + it) }
+    }
+
+    /** The serial decoder already bulk-copies pinned logits into a reusable array.
+     * Keep the same last-vocabulary slice, tie order and finite-score validation. */
+    fun choose(scores: FloatArray, vocabulary: Int, pad: Long, start: Long, history: List<Long>): Choice {
+        require(vocabulary > 0 && scores.size >= vocabulary)
+        val offset = scores.size - vocabulary
+        return chooseFrom(vocabulary, pad, start, history) { scores[offset + it] }
+    }
+
+    private inline fun chooseFrom(vocabulary: Int, pad: Long, start: Long, history: List<Long>,
+        scoreAt: (Int) -> Float): Choice {
         // The ban list is tiny. Use primitives and consult it only when a score
         // could beat the current winner, rather than boxing every vocabulary ID.
         val banned = LongArray(history.size + 1)
@@ -41,7 +54,7 @@ internal object MarianGreedySelection {
         var highest = Float.NEGATIVE_INFINITY
         var unconstrained = Float.NEGATIVE_INFINITY
         for (index in 0 until vocabulary) {
-            val value = scores.get(offset + index)
+            val value = scoreAt(index)
             require(value.isFinite()) { "Invalid Marian decoder score" }
             if (value <= highest) continue
             val token = index.toLong()

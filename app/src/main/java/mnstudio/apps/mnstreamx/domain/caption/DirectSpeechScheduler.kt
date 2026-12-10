@@ -82,11 +82,14 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
         val groupPolicy = DirectGroupPolicy()
         val groupMeasurements = DirectGroupMeasurements()
         val freshness = DirectFreshnessPolicy()
+        val adaptive = DirectAdaptiveBudget()
         var freshGroups = 0L
         var freshWindows = 0L
         var freshAudioMs = 0L
         var timedAudioMs = 0L
         var preDroppedMs = 0L
+        var speechBudgetDrops = 0L
+        var textBudgetTotal = 0L
         var groups = 0L
         var audioMs = 0L
         var readyTotal = 0L
@@ -130,6 +133,8 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
             CaptionDiagnosticJournal.record("DIRECT_TRIAL_TOTAL", 0,
                 "target4=$targetFour,target6=$targetSix,full3=$fullThree,full4=$fullFour,full6=$fullSix")
             groupMeasurements.record()
+            CaptionDiagnosticJournal.record("DIRECT_BUDGET_TOTAL", 0,
+                "speech_drop=$speechBudgetDrops,text_drop=$textBudgetTotal")
             CaptionDiagnosticJournal.record("DIRECT_FRESH_TOTAL", 0,
                 "groups=$freshGroups,windows=$freshWindows,audio_ms=$freshAudioMs")
         }
@@ -188,21 +193,37 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 }
                 if (targetWindows == 4) targetFour++
                 if (targetWindows == 6) targetSix++
-                val eligible = group.filter { it.samples.size in 16_000..80_000 }
+                val valid = group.filter { it.samples.size in 16_000..80_000 }
+                val eligible = adaptive.fitSpeech(valid, { it.durationMillis }) { oldest, cost ->
+                    latency.admit(end(oldest), input.positionUs, cost)
+                }
+                if (eligible.size < valid.size) {
+                    speechBudgetDrops += valid.size - eligible.size
+                    CaptionDiagnosticJournal.record("DIRECT_SPEECH_BUDGET", 0,
+                        "kept=${eligible.size},dropped=${valid.size - eligible.size}")
+                }
                 val groupAudio = eligible.sumOf { it.durationMillis }
-                val forecast = if (targetWindows > 3) groupPolicy.prediction(groupAudio) else latency.predictionMillis
-                val usable = if (targetWindows <= 3) eligible.filter { latency.admit(end(it), input.positionUs, forecast) }
+                val fallbackForecast = if (targetWindows > 3) groupPolicy.prediction(groupAudio) else latency.predictionMillis
+                // One-window probes retain the original admission forecast if the
+                // adaptive estimate would otherwise permanently starve the learner.
+                val forecast = adaptive.forecast(groupAudio, fallbackForecast).let { predicted ->
+                    if (eligible.size == 1 && !latency.admit(end(eligible.first()), input.positionUs, predicted))
+                        fallbackForecast else predicted
+                }
+                val usable = if (targetWindows <= 3 || eligible.size <= 1) eligible.filter { latency.admit(end(it), input.positionUs, forecast) }
                     else {
                         // Drop only oldest unfinishable work, then recalculate the smaller workload.
                         val remaining = eligible.toMutableList()
                         while (remaining.isNotEmpty()) {
-                            val budget = groupPolicy.prediction(remaining.sumOf { it.durationMillis })
+                            val duration = remaining.sumOf { it.durationMillis }
+                            val budget = adaptive.forecast(duration, groupPolicy.prediction(duration))
                             val oldest = remaining.first()
                             if (latency.admit(end(oldest), input.positionUs, budget)) break
                             remaining.removeAt(0)
                         }
                         remaining.filter { latency.admit(end(it), input.positionUs,
-                            groupPolicy.prediction(remaining.sumOf { w -> w.durationMillis })) }
+                            adaptive.forecast(remaining.sumOf { w -> w.durationMillis },
+                                groupPolicy.prediction(remaining.sumOf { w -> w.durationMillis }))) }
                     }
                 if (group.size == targetWindows && usable.size < targetWindows) groupPolicy.admissionLimited()
                 preDroppedMs += refreshed.replaced.sumOf { it.durationMillis } +
@@ -210,7 +231,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 CaptionDiagnosticJournal.record("DIRECT_GROUP_POLICY", 0,
                     "target=$targetWindows,predict_ms=$forecast")
                 val dropped = refreshed.replaced.size + group.count { it.samples.isNotEmpty() } - usable.size
-                val predictedDrops = deadlineRefresh.replaced.size + eligible.size - usable.size
+                val predictedDrops = deadlineRefresh.replaced.size + valid.size - usable.size
                 preDropped += dropped
                 groups++
                 if (predictedDrops > 0) CaptionDiagnosticJournal.record("DIRECT_PREDICT_DROP", 0, "count=$predictedDrops")
@@ -272,11 +293,20 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 }
                 currentCoroutineContext().ensureActive()
                 if (!active()) return
-                val fresh = recognized.filterNot {
-                    val reserve = if (cache.get(it.text) == null) latency.translationPredictionMillis else 0L
+                val ageEligible = recognized.filterNot {
+                    val reserve = if (cache.get(it.text) == null)
+                        maxOf(latency.translationPredictionMillis, adaptive.textReserveMillis) else 0L
                     latency.expired(it.endUs, input.positionUs, reserve)
                 }
-                val staleBefore = recognized.size - fresh.size
+                val staleBefore = recognized.size - ageEligible.size
+                val fresh = adaptive.fitText(ageEligible) { cache.get(it.text) != null }
+                val textBudgetDrops = ageEligible.size - fresh.size
+                if (textBudgetDrops > 0) {
+                    rejectedTotal += textBudgetDrops
+                    textBudgetTotal += textBudgetDrops
+                    CaptionDiagnosticJournal.record("DIRECT_TEXT_BUDGET", 0,
+                        "kept=${fresh.size},dropped=$textBudgetDrops")
+                }
                 repeat(staleBefore) { CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=stale_or_oversize") }
                 if (fresh.isEmpty()) {
                     if (speechCompleted) speechOnlyGroups++
@@ -306,6 +336,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 var overflow = 0
                 var accepted = 0
                 var translationCompleted = false
+                var requested = 0
                 fun flush(final: Boolean, publishNow: Boolean) {
                     coroutine.ensureActive()
                     if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
@@ -356,6 +387,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                             val slots = batch.filterNot { stale(fresh[it]) }
                             if (slots.isEmpty()) continue
                             val inputs = slots.map { fresh[it].text }
+                            requested += inputs.size
                             if (progressive != null) {
                                 progressive.translateProgressively(inputs) { index, value ->
                                     check(index in slots.indices) { "Invalid direct output index" }
@@ -407,11 +439,17 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 CaptionDiagnosticJournal.record("DIRECT_CUES", 0,
                     "ready=$cueCount,stale=$staleCount,overflow=$overflow")
                 if (cueCount > 0) state(CaptionStatus.LISTENING, timing)
-                if (missing.isNotEmpty()) latency.observe(timing.totalMillis, timing.translationMillis)
+                if (requested > 0) {
+                    latency.observe(timing.totalMillis, timing.translationMillis)
+                    (voice as? GroupedSpeechEngine)?.lastGroupDecodeMillis?.let { decode ->
+                        adaptive.observe(timing.audioMillis, decode, timing.speechMillis,
+                            timing.translationMillis, requested, translationCompleted)
+                    }
+                }
                 // Compare like-for-like cycles. Cache-only groups do not predict ONNX cost.
-                if (missing.isNotEmpty()) groupPolicy.observe(timing.audioMillis, timing.totalMillis,
+                if (requested > 0) groupPolicy.observe(timing.audioMillis, timing.totalMillis,
                     usable.size == targetWindows && timing.audioMillis >= targetWindows * 1_800L,
-                    translationCompleted && cueCount > 0 && staleCount == 0 && overflow == 0,
+                    translationCompleted && cueCount > 0 && staleCount == 0 && overflow == 0 && textBudgetDrops == 0,
                     (voice as? GroupedSpeechEngine)?.lastGroupFixedMillis)
             }
         } finally {

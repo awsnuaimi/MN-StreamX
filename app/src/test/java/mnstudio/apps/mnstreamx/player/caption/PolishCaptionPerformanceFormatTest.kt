@@ -29,4 +29,22 @@ class PolishCaptionPerformanceFormatTest {
         }
         assertNull(PolishCaptionWire.performanceLine("DIRECT_ADMISSION | 0 ms | mode=SINGLE,polls=5,free_mb=329,required_mb=288"))
     }
+    @Test fun adaptiveBudgetCountsAreContentFreeAndBounded() {
+        assertNotNull(PolishCaptionWire.summaryLine("DIRECT_BUDGET_TOTAL | 0 ms | speech_drop=4,text_drop=2"))
+        assertNull(PolishCaptionWire.summaryLine("DIRECT_BUDGET_TOTAL | 0 ms | speech_drop=4,text_drop=2,text=private"))
+        for (stage in listOf("DIRECT_SPEECH_BUDGET", "DIRECT_TEXT_BUDGET")) {
+            assertNotNull(PolishCaptionWire.performanceLine("$stage | 0 ms | kept=1,dropped=2"))
+            assertNull(PolishCaptionWire.performanceLine("$stage | 0 ms | kept=1,dropped=7"))
+            assertNull(PolishCaptionWire.performanceLine("$stage | 0 ms | kept=1,dropped=2,text=private"))
+        }
+    }
+    @Test fun liveEngineTotalsCrossProcessBoundaryWithoutContent() {
+        for (line in listOf(
+            "DIRECT_MT_OPEN_TOTAL | 0 ms | n=3,graph_ms=900,setup_ms=1500,check_ms=20",
+            "DIRECT_MT_RUN_TOTAL | 0 ms | enc_ms=700,first_ms=300,past_ms=4500,steps=14",
+            "DIRECT_MT_JVM_TOTAL | 0 ms | input_ms=4,copy_ms=8,select_ms=10,output_ms=3")) {
+            assertNotNull(PolishCaptionWire.summaryLine(line))
+            assertNull(PolishCaptionWire.summaryLine("$line,text=private"))
+        }
+    }
 }

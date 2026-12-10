@@ -7,7 +7,6 @@ import ai.onnxruntime.OrtSession
 import mnstudio.apps.mnstreamx.data.caption.MarianGreedySelection
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One MT worker owns these fixed-shape buffers. Close only after all of its Results.
@@ -21,7 +20,7 @@ internal class DirectDecoderBuffers(env: OrtEnvironment, private val vocabulary:
     private val scoreData = ByteBuffer.allocateDirect(checkedBytes(vocabulary))
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val scoreReader = scoreData.asReadOnlyBuffer()
-    private val scores = FloatBuffer.allocate(vocabulary)
+    private val scores = FloatArray(vocabulary)
     private val busy = AtomicBoolean()
     private var closed = false
     private var token: OnnxTensor? = null
@@ -66,7 +65,7 @@ internal class DirectDecoderBuffers(env: OrtEnvironment, private val vocabulary:
                 // allocate and copy a fresh vocabulary-sized heap buffer on every token.
                 profileWork(profile, DirectWorkProfile.Scope.LOGITS_COPY) {
                     scoreReader.position(0)
-                    scoreReader.get(scores.array())
+                    scoreReader.get(scores)
                 }
                 val choice = profileWork(profile, DirectWorkProfile.Scope.TOKEN_SELECT) {
                     MarianGreedySelection.choose(scores, vocabulary, pad, start, history)

@@ -7,7 +7,8 @@ object CaptionDiagnosticJournal {
     private const val LIMIT = 96
     private val totals = linkedMapOf<String, String>()
     private val totalStages = setOf("DIRECT_TOTAL", "DIRECT_LOSS_TOTAL", "DIRECT_AUDIO_TOTAL", "DIRECT_TIMING_TOTAL", "DIRECT_INPUT_TOTAL", "DIRECT_COVERAGE_TOTAL", "DIRECT_VOSK_TOTAL", "DIRECT_WARM_TOTAL", "DIRECT_TRIAL_TOTAL",
-        "DIRECT_THREE_TOTAL", "DIRECT_FOUR_TOTAL", "DIRECT_SIX_TOTAL", "DIRECT_DISCARD_TOTAL", "DIRECT_SIGNAL_TOTAL", "DIRECT_FRESH_TOTAL",
+        "DIRECT_THREE_TOTAL", "DIRECT_FOUR_TOTAL", "DIRECT_SIX_TOTAL", "DIRECT_DISCARD_TOTAL", "DIRECT_SIGNAL_TOTAL", "DIRECT_FRESH_TOTAL", "DIRECT_BUDGET_TOTAL",
+        "DIRECT_MT_OPEN_TOTAL", "DIRECT_MT_RUN_TOTAL", "DIRECT_MT_JVM_TOTAL",
         "RESIDENT_WORK_TOTAL", "RESIDENT_CUES_TOTAL", "RESIDENT_FLOW_TOTAL", "RESIDENT_AGE_TOTAL")
     private val entries = ArrayDeque<String>()
     @Synchronized fun record(stage: String, elapsedMs: Long, detail: String = "") {

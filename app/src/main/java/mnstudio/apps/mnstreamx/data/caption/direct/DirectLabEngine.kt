@@ -60,7 +60,8 @@ internal class DirectLabEngine(private val folder: File,
             }
         }
 
-    private fun step(session: OrtSession, state: State, first: Boolean) {
+    private fun step(session: OrtSession, state: State, first: Boolean,
+        bindings: List<DirectCacheBindings.Binding> = emptyList()) {
         checkpoint(if (first) "first-token" else "cached-token", 24)
         val buffers = decoderBuffers ?: profileWork(profile, DirectWorkProfile.Scope.MT_BUFFER_SETUP) {
             DirectDecoderBuffers(env, config.vocabulary, profile)
@@ -68,10 +69,9 @@ internal class DirectLabEngine(private val folder: File,
         val feed = hashMapOf<String, OnnxTensorLike>("encoder_attention_mask" to state.mask)
         if (first) feed["encoder_hidden_states"] = value(state.encoded ?:
             throw DirectEngineFailure(DirectEngineFault.ENCODER_STATE), "last_hidden_state")
-        else for (name in session.inputNames.filter { it.startsWith("past_key_values.") }) {
-            val owner = if (name.contains(".encoder.")) state.first else state.past
-            feed[name] = value(owner ?: throw DirectEngineFailure(DirectEngineFault.CACHE_STATE),
-                name.replaceFirst("past_key_values.", "present."))
+        else for (binding in bindings) {
+            val owner = if (binding.fromFirst) state.first else state.past
+            feed[binding.input] = value(owner ?: throw DirectEngineFailure(DirectEngineFault.CACHE_STATE), binding.output)
         }
         val decoded = buffers.run(session, feed, state.history.lastOrNull() ?: config.start,
             config.pad, config.start, state.history)
@@ -140,8 +140,9 @@ internal class DirectLabEngine(private val folder: File,
             }
             if (states.any { !it.complete }) {
                 open("decoder_with_past_model.onnx", 192).use { decoder ->
+                    val bindings = DirectCacheBindings.compile(decoder.session.inputNames)
                     for (state in states) {
-                        while (!state.complete && state.history.size < state.limit) step(decoder.session, state, false)
+                        while (!state.complete && state.history.size < state.limit) step(decoder.session, state, false, bindings)
                         finish(state.index, state)
                     }
                 }

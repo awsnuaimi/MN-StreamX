@@ -101,12 +101,15 @@ internal class VoskWindowDecoder(
         val started = now()
         voice.reset()
         val parts = mutableListOf<String>()
+        val pcm = ShortArray(1600)
         var offset = 0
         while (offset < samples.size) {
             context.ensureActive()
             if (language != "pl" && offset > 0 && now() - started >= 8000) break
             val count = minOf(1600, samples.size - offset)
-            voice.accept(CaptionPcm16.shorts(samples, offset, count))
+            val chunk = if (count == pcm.size) pcm else ShortArray(count)
+            CaptionPcm16.fill(samples, offset, chunk)
+            voice.accept(chunk)
                 ?.takeIf { it.isNotBlank() }?.let(parts::add)
             offset += count
         }

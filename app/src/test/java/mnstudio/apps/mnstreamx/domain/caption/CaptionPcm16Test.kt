@@ -13,4 +13,17 @@ class CaptionPcm16Test {
     }
     @Test(expected = IllegalArgumentException::class)
     fun cannotReadPastWindow() { CaptionPcm16.shorts(FloatArray(4), 2, 3) }
+    @Test fun optimizedConversionMatchesPreviousClampsForArbitraryFloatBits() {
+        val random = kotlin.random.Random(371)
+        val samples = FloatArray(100_000) { Float.fromBits(random.nextInt()) } +
+            floatArrayOf(-0f, 0f, -1f, 1f, -1.00001f, 1.00001f,
+                Float.fromBits(0x3f7fffff), Float.fromBits(0xbf7fffff.toInt()),
+                Float.MIN_VALUE, Float.MAX_VALUE, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        val expected = ShortArray(samples.size) { i ->
+            val value = samples[i]
+            if (!value.isFinite()) 0 else (value.coerceIn(-1f, 1f) * 32768f)
+                .toInt().coerceIn(-32768, 32767).toShort()
+        }
+        assertArrayEquals(expected, CaptionPcm16.shorts(samples, 0, samples.size))
+    }
 }

@@ -26,6 +26,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
     private val cancelled = AtomicBoolean(false)
     private var verified = false
     private var direct = false
+    private val workProfile = DirectWorkProfile()
     override val requiresSerialHandoff: Boolean get() = direct
     override val supportsWindowBatching: Boolean get() = direct
 
@@ -129,7 +130,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             val now = SystemClock.elapsedRealtime()
             if (stage != previous || sampled == Long.MIN_VALUE || now - sampled >= 250) {
                 previous = stage; sampled = now
-                val probe = serialMemory.check(stage, extra)
+                val probe = workProfile.measure(DirectWorkProfile.Scope.MT_CHECK) { serialMemory.check(stage, extra) }
                 recordReclaim(probe, SystemClock.elapsedRealtime() - now)
                 guard(probe)
             }
@@ -167,7 +168,9 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             val singleOnly = admission.mode == DirectSerialMemoryGate.AdmissionMode.SINGLE
             checkpoint("tokenizer", 64)
             val tokenizerStarted = SystemClock.elapsedRealtime()
-            DirectLabEngine(folder, ::checkpoint).use { engine ->
+            workProfile.measure(DirectWorkProfile.Scope.MT_ENGINE_SETUP) {
+                DirectLabEngine(folder, workProfile, ::checkpoint)
+            }.use { engine ->
                 CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
                 var offset = 0
                 while (offset < chunks.size) {
@@ -198,6 +201,8 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             // All serial engine/session/result/codec owners have unwound before
             // purging unused allocator pages. Cleanup must not mask a primary failure.
             runCatching { trimNative() }
+            // Publish even for a deadline or partial result; no source text or tokens.
+            runCatching { DirectLiveWorkTotals.record(workProfile) }
         }
     }
 

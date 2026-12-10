@@ -12,8 +12,14 @@ object CaptionPcm16 {
         require(offset >= 0 && offset <= audio.size - destination.size)
         for (index in destination.indices) {
             val value = audio[offset + index]
-            destination[index] = if (!value.isFinite()) 0 else (value.coerceIn(-1f, 1f) * 32768f)
-                .toInt().coerceIn(-32768, 32767).toShort()
+            // The common normalized PCM path needs neither of the old clamps.
+            // Values strictly inside (-1, 1) cannot overflow signed PCM16.
+            destination[index] = when {
+                !value.isFinite() -> 0
+                value >= 1f -> Short.MAX_VALUE
+                value <= -1f -> Short.MIN_VALUE
+                else -> (value * 32768f).toInt().toShort()
+            }
         }
     }
 }
