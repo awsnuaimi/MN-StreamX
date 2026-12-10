@@ -52,6 +52,14 @@ interface CaptionTranslator : AutoCloseable {
     fun cancel()
     override fun close()
 }
+/** Optional ordered-independent results from a single serial native batch.
+ * Each input index is reported once, including rejected inputs (empty text).
+ * Callbacks are synchronous on the calling coroutine; a failed batch may have
+ * already delivered a valid prefix. Never retain the callback after returning.
+ */
+interface ProgressiveCaptionTranslator {
+    suspend fun translateProgressively(texts: List<String>, delivered: (Int, String) -> Unit)
+}
 fun interface CaptionTranslatorFactory { fun create(): CaptionTranslator }
 data class CaptionDeviceStats(val abi: String, val cores: Int, val totalMemoryMb: Long, val availableMemoryMb: Long,
     val availableStorageMb: Long? = null, val lastExit: CaptionExitReport? = null)

@@ -14,12 +14,13 @@ import mnstudio.apps.mnstreamx.domain.caption.CaptionResourcePolicy
 import mnstudio.apps.mnstreamx.domain.model.CaptionStage
 import mnstudio.apps.mnstreamx.domain.model.CaptionStatus
 import mnstudio.apps.mnstreamx.domain.repository.CaptionTranslator
+import mnstudio.apps.mnstreamx.domain.repository.ProgressiveCaptionTranslator
 import mnstudio.apps.mnstreamx.data.caption.NativeWhisper
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Used exclusively by the isolated Polish caption service, under its model-tree lock. */
-internal class DirectLiveTranslator(context: Context, private val fallback: CaptionTranslator) : CaptionTranslator {
+internal class DirectLiveTranslator(context: Context, private val fallback: CaptionTranslator) : CaptionTranslator, ProgressiveCaptionTranslator {
     private val folder = context.noBackupFilesDir.resolve("direct-lab/phase5-model")
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     private val cancelled = AtomicBoolean(false)
@@ -87,7 +88,24 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
 
     override suspend fun translateBatch(texts: List<String>): List<String> {
         require(texts.size in 1..3)
-        if (!direct) return texts.map { fallback.translate(it) }
+        val output = arrayOfNulls<String>(texts.size)
+        translateProgressively(texts) { index, value -> output[index] = value }
+        return output.map { checkNotNull(it) }
+    }
+
+    override suspend fun translateProgressively(texts: List<String>, delivered: (Int, String) -> Unit) {
+        require(texts.size in 1..3)
+        if (!direct) {
+            texts.forEachIndexed { index, text ->
+                currentCoroutineContext().ensureActive()
+                if (cancelled.get()) throw CancellationException("Caption stopped")
+                val value = fallback.translate(text)
+                currentCoroutineContext().ensureActive()
+                if (cancelled.get()) throw CancellationException("Caption stopped")
+                delivered(index, value)
+            }
+            return
+        }
         val coroutine = currentCoroutineContext()
         val started = SystemClock.elapsedRealtime()
         var previous = ""
@@ -112,19 +130,29 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             }
         }
         try {
-            val chunks = texts.flatMapIndexed { index, text ->
+            val partsByInput = texts.map { text ->
                 // Reject only the malformed utterance, not the whole live session.
-                val parts = try { DirectLivePolicy.chunks(text) }
+                try { DirectLivePolicy.chunks(text) }
                 catch (_: IllegalArgumentException) {
                     CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=input_limit")
                     emptyList()
                 }
-                parts.map { index to it }
             }
-            if (chunks.isEmpty()) return List(texts.size) { "" }
+            val chunks = partsByInput.flatten()
+            val results = DirectUtteranceDelivery(partsByInput.map { it.size }) { index, value ->
+                // A finished utterance is valuable even if the next checkpoint
+                // reaches the batch deadline. Cancellation still vetoes delivery.
+                coroutine.ensureActive()
+                if (cancelled.get()) throw CancellationException("Caption stopped")
+                if (value.length > 2000) {
+                    CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=output_limit")
+                    delivered(index, "")
+                } else delivered(index, value)
+            }
+            results.deliverEmptyInputs()
+            if (chunks.isEmpty()) return
             checkpoint("admission", 256)
             checkpoint("tokenizer", 64)
-            val results = List(texts.size) { ArrayList<String>() }
             val tokenizerStarted = SystemClock.elapsedRealtime()
             DirectLabEngine(folder, ::checkpoint).use { engine ->
                 CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
@@ -133,34 +161,26 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
                     checkpoint("group-start", 0)
                     val available = memory()
                     val size = DirectLivePolicy.groupSize(chunks.size - offset, available.availableBytes, available.rssKiB)
-                    val batch = chunks.subList(offset, offset + size).map { it.second }
-                    val output = arrayOfNulls<String>(size)
+                    val batch = chunks.subList(offset, offset + size)
+                    val seen = BooleanArray(size)
+                    fun accept(index: Int, value: String) {
+                        check(index in seen.indices && !seen[index])
+                        seen[index] = true
+                        results.accept(offset + index, value)
+                    }
                     val begin = SystemClock.elapsedRealtime()
                     engine.translate(batch, onRejected = { index, reason ->
-                        check(index in output.indices && output[index] == null)
-                        output[index] = ""
                         CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
-                    }) { index, value, _ ->
-                        check(index in output.indices && output[index] == null)
-                        output[index] = value
-                    }
+                        accept(index, "")
+                    }) { index, value, _ -> accept(index, value) }
+                    check(seen.all { it }) { "Incomplete direct group" }
                     checkpoint("group-done", 0)
-                    output.forEachIndexed { index, value ->
-                        results[chunks[offset + index].first].add(checkNotNull(value))
-                    }
                     offset += size
                     CaptionDiagnosticJournal.record("DIRECT_BATCH", SystemClock.elapsedRealtime() - begin, "size=$size")
                 }
             }
             checkpoint("finished", 0)
-            return results.map { parts ->
-                // Do not cache a partially rejected utterance as a complete translation.
-                val translated = if (parts.any { it.isBlank() }) "" else parts.joinToString(" ")
-                if (translated.length > 2000) {
-                    CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=output_limit")
-                    ""
-                } else translated
-            }
+            check(results.complete) { "Incomplete direct utterance" }
         } finally {
             // All serial engine/session/result/codec owners have unwound before
             // purging unused allocator pages. Cleanup must not mask a primary failure.

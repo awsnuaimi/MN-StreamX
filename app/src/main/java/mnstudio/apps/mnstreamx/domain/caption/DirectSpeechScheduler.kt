@@ -286,7 +286,7 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                     totals()
                     continue
                 }
-                val output = MutableList(fresh.size) { "" }
+                val output = MutableList<String?>(fresh.size) { null }
                 val missing = fresh.indices.filter { index ->
                     val cached = cache.get(fresh[index].text)
                     if (cached != null) output[index] = cached
@@ -298,22 +298,79 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 if (missing.isEmpty() && speechCompleted) speechOnlyGroups++
                 val speechEnded = now()
                 val translationStarted = now()
+                val progressive = text as? ProgressiveCaptionTranslator
+                val coroutine = currentCoroutineContext()
+                var cursor = 0
+                var staleCount = staleBefore
+                var cueCount = 0
+                var overflow = 0
+                var accepted = 0
+                var translationCompleted = false
+                fun flush(final: Boolean, publishNow: Boolean) {
+                    coroutine.ensureActive()
+                    if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
+                    val at = now()
+                    val cues = ArrayList<CaptionCue>()
+                    while (cursor < fresh.size) {
+                        val item = fresh[cursor]
+                        val value = output[cursor]
+                        if (value == null && !final && !stale(item)) break
+                        cursor++
+                        if (stale(item)) {
+                            staleCount++
+                            CaptionDiagnosticJournal.record("CAPTION_SKIP", (at - started).coerceAtLeast(0),
+                                "reason=stale_after_decode")
+                        } else if (value == null || !CaptionTextQuality.usable(value)) {
+                            rejectedTotal++
+                            CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translated_empty")
+                        } else cues.add(CaptionCue(value.trim(), item.startUs, item.endUs, at))
+                    }
+                    if (cues.isEmpty()) return
+                    val scheduled = DirectCueTimeline.append(timeline, cues, at)
+                    timeline = scheduled.cues
+                    cueCount += cues.size
+                    overflow += scheduled.overflow
+                    accepted += cues.size - scheduled.overflow
+                    if (cues.size > scheduled.overflow && input.positionUs != Long.MIN_VALUE) {
+                        val oldest = cues.take(cues.size - scheduled.overflow)
+                            .maxOf { latency.ageMillis(it.endUs, input.positionUs).coerceAtMost(600_000L) }
+                        val queued = timeline.maxOf { (it.producedAtMillis - at).coerceIn(0, 600_000L) }
+                        CaptionDiagnosticJournal.record("DIRECT_CUE_AGE", 0, "oldest_ms=$oldest,queue_ms=$queued")
+                    }
+                    if (publishNow && cues.size > scheduled.overflow) state(CaptionStatus.LISTENING)
+                }
+                fun accept(slot: Int, value: String) {
+                    coroutine.ensureActive()
+                    if (!active()) throw kotlinx.coroutines.CancellationException("Caption stopped")
+                    check(output[slot] == null) { "Duplicate direct output" }
+                    output[slot] = value
+                    if (!stale(fresh[slot]) && CaptionTextQuality.usable(value)) cache.remember(fresh[slot].text, value)
+                    if (progressive != null) flush(final = false, publishNow = true)
+                }
                 try {
+                    if (progressive != null && missing.isNotEmpty()) flush(final = false, publishNow = true)
                     if (missing.isNotEmpty()) {
                         for (batch in missing.chunked(3)) {
                             currentCoroutineContext().ensureActive()
                             if (!active()) return
                             val slots = batch.filterNot { stale(fresh[it]) }
                             if (slots.isEmpty()) continue
-                            val translated = text.translateBatch(slots.map { fresh[it].text })
-                            check(translated.size == slots.size) { "Invalid direct output count" }
-                            slots.forEachIndexed { index, slot ->
-                                output[slot] = translated[index]
-                                if (CaptionTextQuality.usable(output[slot])) cache.remember(fresh[slot].text, output[slot])
+                            val inputs = slots.map { fresh[it].text }
+                            if (progressive != null) {
+                                progressive.translateProgressively(inputs) { index, value ->
+                                    check(index in slots.indices) { "Invalid direct output index" }
+                                    accept(slots[index], value)
+                                }
+                                check(slots.all { output[it] != null }) { "Invalid direct output count" }
+                            } else {
+                                val translated = text.translateBatch(inputs)
+                                check(translated.size == slots.size) { "Invalid direct output count" }
+                                slots.forEachIndexed { index, slot -> accept(slot, translated[index]) }
                             }
                         }
                     }
                     continuity.success()
+                    translationCompleted = true
                 } catch (error: CaptionDeadlineException) {
                     if (error.stage != CaptionStage.TRANSLATION) throw error
                     CaptionDiagnosticJournal.record("CAPTION_FAILURE", error.elapsedMillis, "stage=TRANSLATION,type=deadline")
@@ -339,42 +396,22 @@ internal class DirectSpeechScheduler(private val now: () -> Long) {
                 wallMs += timing.totalMillis
                 speechMs += timing.speechMillis
                 textMs += timing.translationMillis
-                var staleCount = staleBefore
-                val cues = fresh.mapIndexedNotNull { index, item ->
-                    if (stale(item)) {
-                        staleCount++
-                        CaptionDiagnosticJournal.record("CAPTION_SKIP", timing.totalMillis, "reason=stale_after_decode")
-                        return@mapIndexedNotNull null
-                    }
-                    if (!CaptionTextQuality.usable(output[index])) {
-                        rejectedTotal++
-                        CaptionDiagnosticJournal.record("CAPTION_SKIP", 0, "reason=translated_empty")
-                        return@mapIndexedNotNull null
-                    }
-                    CaptionCue(output[index].trim(), item.startUs, item.endUs, finished)
-                }
-                val scheduled = DirectCueTimeline.append(timeline, cues, finished)
-                timeline = scheduled.cues
-                if (cues.size > scheduled.overflow && input.positionUs != Long.MIN_VALUE) {
-                    // Age at publication and extra reading-queue wait, not measured display latency.
-                    val oldest = cues.take(cues.size - scheduled.overflow)
-                        .maxOf { latency.ageMillis(it.endUs, input.positionUs).coerceAtMost(600_000L) }
-                    val queued = timeline.maxOf { (it.producedAtMillis - finished).coerceIn(0, 600_000L) }
-                    CaptionDiagnosticJournal.record("DIRECT_CUE_AGE", 0, "oldest_ms=$oldest,queue_ms=$queued")
-                }
-                groupMeasurements.observe(usable.size, timing.audioMillis, timing.totalMillis, cues.size - scheduled.overflow)
-                readyTotal += cues.size - scheduled.overflow
+                // Resolve pending slots after a normal return or translation deadline.
+                // The cursor prevents already-published results from being appended again.
+                flush(final = true, publishNow = false)
+                groupMeasurements.observe(usable.size, timing.audioMillis, timing.totalMillis, accepted)
+                readyTotal += accepted
                 staleTotal += staleCount
-                overflowTotal += scheduled.overflow
+                overflowTotal += overflow
                 totals()
                 CaptionDiagnosticJournal.record("DIRECT_CUES", 0,
-                    "ready=${cues.size},stale=$staleCount,overflow=${scheduled.overflow}")
-                if (cues.isNotEmpty()) state(CaptionStatus.LISTENING, timing)
+                    "ready=$cueCount,stale=$staleCount,overflow=$overflow")
+                if (cueCount > 0) state(CaptionStatus.LISTENING, timing)
                 if (missing.isNotEmpty()) latency.observe(timing.totalMillis, timing.translationMillis)
                 // Compare like-for-like cycles. Cache-only groups do not predict ONNX cost.
                 if (missing.isNotEmpty()) groupPolicy.observe(timing.audioMillis, timing.totalMillis,
                     usable.size == targetWindows && timing.audioMillis >= targetWindows * 1_800L,
-                    cues.isNotEmpty() && staleCount == 0 && scheduled.overflow == 0,
+                    translationCompleted && cueCount > 0 && staleCount == 0 && overflow == 0,
                     (voice as? GroupedSpeechEngine)?.lastGroupFixedMillis)
             }
         } finally {
