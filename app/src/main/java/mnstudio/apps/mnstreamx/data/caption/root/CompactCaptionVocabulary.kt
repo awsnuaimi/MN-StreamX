@@ -1,6 +1,7 @@
 package mnstudio.apps.mnstreamx.data.caption.root
 
 import com.google.gson.stream.JsonReader
+import mnstudio.apps.mnstreamx.data.caption.MarianVocabulary
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -8,7 +9,7 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 
 /** Exact global Marian IDs; no target-SP ID substitution and no Java vocabulary HashMap. */
-internal class CompactCaptionVocabulary(file: File, expectedSize: Int) : AutoCloseable {
+internal class CompactCaptionVocabulary(file: File, expectedSize: Int) : AutoCloseable, MarianVocabulary {
     private var bytes: ByteBuffer?
     private val size: Int
     private val slots: Int
@@ -33,7 +34,7 @@ internal class CompactCaptionVocabulary(file: File, expectedSize: Int) : AutoClo
         }
         require(seen.all { it })
     }
-    fun id(piece: String): Int? {
+    override fun id(piece: String): Int? {
         val b = checkNotNull(bytes) { "vocabulary-closed" }; val encoded = piece.toByteArray(Charsets.UTF_8)
         var slot = hash(encoded) and (slots - 1)
         repeat(slots) {
@@ -45,7 +46,7 @@ internal class CompactCaptionVocabulary(file: File, expectedSize: Int) : AutoClo
         }
         error("invalid-vocabulary-table")
     }
-    fun piece(id: Int): String {
+    override fun piece(id: Int): String {
         require(id in 0 until size); val b = checkNotNull(bytes) { "vocabulary-closed" }
         val data = ByteArray(b.getInt(36 + id * 8))
         // Keep the duplicate typed as ByteBuffer: Android's position() returns Buffer.

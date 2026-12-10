@@ -73,6 +73,7 @@ internal object PolishCaptionWire {
         "RESIDENT_AGE_TOTAL" to Regex("n=[0-9]{1,9},start_max_ms=[0-9]{1,12},end_max_ms=[0-9]{1,12}"),
         "DIRECT_MT_OPEN_TOTAL" to Regex("n=[0-9]{1,9},graph_ms=[0-9]{1,12},setup_ms=[0-9]{1,12},check_ms=[0-9]{1,12}"),
         "DIRECT_MT_RUN_TOTAL" to Regex("enc_ms=[0-9]{1,12},first_ms=[0-9]{1,12},past_ms=[0-9]{1,12},steps=[0-9]{1,9}"),
+        "DIRECT_VOCAB_TOTAL" to Regex("build=[0-9]{1,9},reuse=[0-9]{1,9},build_ms=[0-9]{1,12}"),
         "DIRECT_MT_JVM_TOTAL" to Regex("input_ms=[0-9]{1,12},copy_ms=[0-9]{1,12},select_ms=[0-9]{1,12},output_ms=[0-9]{1,12}"),
         "DIRECT_BUDGET_TOTAL" to Regex("speech_drop=[0-9]{1,12},text_drop=[0-9]{1,12}"),
         "DIRECT_FRESH_TOTAL" to Regex("groups=[0-9]{1,9},windows=[0-9]{1,12},audio_ms=[0-9]{1,12}"),

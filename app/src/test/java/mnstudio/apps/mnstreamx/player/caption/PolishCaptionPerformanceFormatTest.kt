@@ -47,4 +47,9 @@ class PolishCaptionPerformanceFormatTest {
             assertNull(PolishCaptionWire.summaryLine("$line,text=private"))
         }
     }
+    @org.junit.Test fun vocabularyTotalsAreStrictAndContentFree() {
+        check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=1,reuse=54,build_ms=800") != null)
+        check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=1,reuse=54,build_ms=800,text=secret") == null)
+        check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=-1,reuse=0,build_ms=0") == null)
+    }
 }

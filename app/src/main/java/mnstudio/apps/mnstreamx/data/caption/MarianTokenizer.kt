@@ -2,11 +2,10 @@ package mnstudio.apps.mnstreamx.data.caption
 
 import com.google.gson.stream.JsonReader
 import java.io.File
-import mnstudio.apps.mnstreamx.data.caption.root.CompactCaptionVocabulary
 
 /** The selected bilingual model defines its own IDs and independent source/target tokenizers. */
 internal class MarianTokenizer(folder: File, private val config: MarianModelConfig,
-    private val prefix: String?, private val compact: CompactCaptionVocabulary? = null) : AutoCloseable {
+    private val prefix: String?, private val compact: MarianVocabulary? = null) : AutoCloseable {
     private val native = NativePieces()
     private val vocabulary = HashMap<String, Int>(if (compact == null) config.vocabulary * 4 / 3 + 1 else 0)
     private val decoder = arrayOfNulls<String>(if (compact == null) config.vocabulary else 0)
@@ -35,7 +34,7 @@ internal class MarianTokenizer(folder: File, private val config: MarianModelConf
             check(source != 0L && target != 0L)
         } catch (error: Throwable) { close(); throw error }
     }
-    private fun id(piece: String): Int? = compact?.id(piece) ?: vocabulary[piece]
+    private fun id(piece: String): Int? = if (compact != null) compact.id(piece) else vocabulary[piece]
     fun encode(text: String): LongArray {
         check(source != 0L)
         require(text.length <= 2000) { "Caption text exceeds the bounded input window" }

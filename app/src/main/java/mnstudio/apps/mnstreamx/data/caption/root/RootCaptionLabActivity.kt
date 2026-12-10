@@ -109,6 +109,14 @@ class RootCaptionLabActivity : Activity() {
             setOnClickListener { start(RootLabReplayPolicy.MODE) }
         }
         choices += replayButton; column.addView(replayButton)
+        column.addView(TextView(this).apply {
+            text = "Test 12: Erst Test 2 mit dieser App-Version erneut ausführen und den Gewichtsspeicher (Test 1) vorbereiten. Lädt jeweils nur einen Graphen aus dem gemeinsamen Speicher. Vergleicht dieselben festen Texte mit Test 2. 384 MiB RSS, ein MT-Thread, keine Live-Freigabe. Während des Tests keine Wiedergabe starten."
+        })
+        val sharedSerialButton = Button(this).apply {
+            text = "12. Seriellen Kern mit gemeinsamen Gewichten vergleichen"
+            setOnClickListener { start("serial-shared-control") }
+        }
+        choices += sharedSerialButton; column.addView(sharedSerialButton)
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
         closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }
@@ -149,6 +157,7 @@ class RootCaptionLabActivity : Activity() {
         val limits = RootLabMemoryProfile.forMode(mode)
         data = JSONObject().put("schema", 1).put("kind", "root-caption-lab").put("mode", mode)
             .put("revision", DirectLabPolicy.REVISION).put("status", "running")
+            .put("build_code", BuildConfig.VERSION_CODE.toLong())
             .put("rss_limit_kib", limits.rssKiB).put("memory_profile", limits.name)
             .put("playback_tested", false).put("live_audio_tested", false)
             .put("weights_changed", false).put("fresh_process", true)

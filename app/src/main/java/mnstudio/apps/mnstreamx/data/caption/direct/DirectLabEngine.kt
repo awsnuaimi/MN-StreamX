@@ -7,6 +7,7 @@ import ai.onnxruntime.OrtSession
 import mnstudio.apps.mnstreamx.data.caption.MappedCaptionSession
 import mnstudio.apps.mnstreamx.data.caption.CaptionGraphSession
 import mnstudio.apps.mnstreamx.data.caption.root.RootResidentRuntime
+import mnstudio.apps.mnstreamx.data.caption.MarianVocabulary
 import mnstudio.apps.mnstreamx.data.caption.root.CompactCaptionVocabulary
 import mnstudio.apps.mnstreamx.data.caption.MarianGreedySelection
 import mnstudio.apps.mnstreamx.data.caption.MarianModelConfig
@@ -16,14 +17,17 @@ import java.nio.LongBuffer
 
 /** Independent histories and cache owners; graph lifetime comes from the serial or resident owner. */
 internal class DirectLabEngine(private val folder: File,
-    private val resident: RootResidentRuntime?, compact: CompactCaptionVocabulary?,
+    private val resident: RootResidentRuntime?, compact: MarianVocabulary?,
     private val profile: DirectWorkProfile?,
+    private val graphFolder: File = folder,
     private val checkpoint: (String, Long) -> Unit) : AutoCloseable {
-    constructor(folder: File, checkpoint: (String, Long) -> Unit) : this(folder, null, null, null, checkpoint)
+    constructor(folder: File, checkpoint: (String, Long) -> Unit) : this(folder, null, null, null, checkpoint = checkpoint)
     constructor(folder: File, resident: RootResidentRuntime?, compact: CompactCaptionVocabulary?,
-        checkpoint: (String, Long) -> Unit) : this(folder, resident, compact, null, checkpoint)
+        checkpoint: (String, Long) -> Unit) : this(folder, resident, compact, null, checkpoint = checkpoint)
     constructor(folder: File, profile: DirectWorkProfile, checkpoint: (String, Long) -> Unit) :
-        this(folder, null, null, profile, checkpoint)
+        this(folder, null, null, profile, checkpoint = checkpoint)
+    constructor(folder: File, compact: MarianVocabulary, profile: DirectWorkProfile, checkpoint: (String, Long) -> Unit) :
+        this(folder, null, compact, profile, checkpoint = checkpoint)
     private val config = MarianModelConfig.read(folder)
     private val env = OrtEnvironment.getEnvironment()
     private val codec = MarianTokenizer(folder, config, DirectLabPolicy.PREFIX, compact)
@@ -56,7 +60,7 @@ internal class DirectLabEngine(private val folder: File,
             if (resident != null) resident.acquire(name) else {
                 checkpoint("load:$name", extra)
                 // Existing ARMv7 profile: no graph optimizers, one thread, no prepacking.
-                MappedCaptionSession.open(env, folder.resolve(name))
+                MappedCaptionSession.open(env, graphFolder.resolve(name))
             }
         }
 

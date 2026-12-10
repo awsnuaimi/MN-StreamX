@@ -27,6 +27,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
     private var verified = false
     private var direct = false
     private val workProfile = DirectWorkProfile()
+    private val vocabularyCache = DirectVocabularyCache()
     override val requiresSerialHandoff: Boolean get() = direct
     override val supportsWindowBatching: Boolean get() = direct
 
@@ -39,6 +40,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
         if (cancelled.get()) throw CancellationException("Caption stopped")
         direct = DirectLivePolicy.select(source, target, folder.exists())
         if (!direct) {
+            vocabularyCache.clear()
             fallback.prepareRoute(source, target, progress)
             return
         }
@@ -169,7 +171,12 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             checkpoint("tokenizer", 64)
             val tokenizerStarted = SystemClock.elapsedRealtime()
             workProfile.measure(DirectWorkProfile.Scope.MT_ENGINE_SETUP) {
-                DirectLabEngine(folder, workProfile, ::checkpoint)
+                val vocabulary = vocabularyCache.acquire(build = {
+                    workProfile.measure(DirectWorkProfile.Scope.MT_VOCAB_BUILD) {
+                        DirectVocabularyReader.read(folder) { checkpoint("vocabulary", 0) }
+                    }
+                }, onReuse = { workProfile.measure(DirectWorkProfile.Scope.MT_VOCAB_REUSE) { checkCall() } })
+                DirectLabEngine(folder, vocabulary, workProfile, ::checkpoint)
             }.use { engine ->
                 CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
                 var offset = 0
@@ -197,6 +204,9 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             }
             checkpoint("finished", 0)
             check(results.complete) { "Incomplete direct utterance" }
+        } catch (error: CaptionMemoryException) {
+            vocabularyCache.clear()
+            throw error
         } finally {
             // All serial engine/session/result/codec owners have unwound before
             // purging unused allocator pages. Cleanup must not mask a primary failure.
@@ -206,7 +216,17 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
         }
     }
 
-    override fun releaseWorkingMemory() = fallback.releaseWorkingMemory()
+    override fun releaseWorkingMemory() {
+        try { fallback.releaseWorkingMemory() } finally {
+            if (vocabularyCache.hasValue()) {
+                val retain = runCatching {
+                    val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+                    DirectVocabularyCache.retain(info.availMem, info.threshold, info.lowMemory)
+                }.getOrDefault(false)
+                if (!retain) vocabularyCache.clear()
+            }
+        }
+    }
     override fun cancel() { cancelled.set(true); fallback.cancel() }
-    override fun close() { cancel(); fallback.close() }
+    override fun close() { try { cancel() } finally { vocabularyCache.clear(); fallback.close() } }
 }

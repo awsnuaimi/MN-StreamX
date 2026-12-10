@@ -8,7 +8,7 @@ internal class DirectWorkProfile(private val nowNanos: () -> Long = System::nano
         SETUP_CHECK, MT_CHECK, ASR_CHECK, MT_ENGINE_SETUP, MT_BUFFER_SETUP, MT_GRAPH_OPEN,
         INPUT_TOKENIZE, ENCODER_RUN, FIRST_DECODER_RUN, CACHED_DECODER_RUN,
         LOGITS_COPY, TOKEN_SELECT, OUTPUT_DECODE, MT_POLL_WAIT, MT_QUEUE_AGE, MT_JOB, MT_PARK,
-        ASR_MODEL_LOAD, ASR_ACCEPT, ASR_FINISH, ASR_RESET, ASR_BOUNDARY
+        ASR_MODEL_LOAD, ASR_ACCEPT, ASR_FINISH, ASR_RESET, ASR_BOUNDARY, MT_VOCAB_BUILD, MT_VOCAB_REUSE
     }
     data class Sample(val scope: Scope, val calls: Long, val failures: Long,
         val wallSamples: Long, val wallNanos: Long, val maxWallNanos: Long,

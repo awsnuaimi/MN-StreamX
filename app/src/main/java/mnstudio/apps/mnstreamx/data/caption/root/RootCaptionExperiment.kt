@@ -3,6 +3,7 @@ package mnstudio.apps.mnstreamx.data.caption.root
 import android.content.Context
 import android.os.Debug
 import android.os.SystemClock
+import mnstudio.apps.mnstreamx.BuildConfig
 import mnstudio.apps.mnstreamx.data.caption.PolishVoskModels
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridFixture
 import mnstudio.apps.mnstreamx.data.caption.direct.DirectLabBundle
@@ -75,6 +76,31 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 result("initialization_ms", clock() - started)
                 controls(engine, samples)
             }
+        } else if (mode == "serial-shared-control") {
+            // Never enable a live route here. Compare only verified, app-owned derivatives
+            // in the isolated lab, with the original single-thread serial control.
+            val baseline = saved("serial-control")
+            check(baseline != null && baseline.optLong("build_code") == BuildConfig.VERSION_CODE.toLong() &&
+                baseline.optBoolean("fresh_process") && baseline.optInt("mt_intra_op_threads") == 1) { "run-controls-first" }
+            check(derived.isDirectory) { "prepare-root-store-first" }
+            memoryCheck("shared-store-verify", 32)
+            val verifyStarted = clock()
+            val manifest = RootWeightStore.validate(derived)
+            result("shared_verify_ms", clock() - verifyStarted)
+            result("graph_policy", "serial-external-shared-v1")
+            result("shared_bytes", manifest.weights_bytes)
+            result("live_qualified", false)
+            memoryCheck("shared-store-verified", 32)
+            val engineStarted = clock()
+            work.measure(Scope.MT_ENGINE_SETUP) {
+                DirectLabEngine(source, null, null, work, derived) { stage, reserve ->
+                    memoryCheck(stage, reserve, persist = stage.startsWith("load:"), scope = Scope.MT_CHECK)
+                }
+            }.use { engine ->
+                result("initialization_ms", clock() - engineStarted)
+                controls(engine, samples)
+            }
+            compareControls(samples)
         } else {
             require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
                 RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE,
