@@ -7,7 +7,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import mnstudio.apps.mnstreamx.domain.model.*
@@ -54,11 +53,17 @@ class PlayerPanelFocusUiTest {
                 }
             }
         }
-        focusLatestDialog()
+        focusLatestDialog("player-more-list")
     }
 
-    private fun focusLatestDialog() {
-        // Android sends this to every newly opened window; Robolectric needs it explicitly.
+    private fun focusLatestDialog(rootTag: String) {
+        // Wait for this window's content and attachment before synthesizing the
+        // focus event. The previous Dialog can still be ShadowDialog's latest one.
+        compose.waitUntil(10_000) {
+            val dialog = ShadowDialog.getLatestDialog()
+            compose.onAllNodesWithTag(rootTag).fetchSemanticsNodes().isNotEmpty() &&
+                dialog?.isShowing == true && dialog.window?.decorView?.isAttachedToWindow == true
+        }
         compose.runOnIdle {
             val dialog = checkNotNull(ShadowDialog.getLatestDialog())
             checkNotNull(dialog.window).decorView.dispatchWindowFocusChanged(true)
@@ -66,16 +71,18 @@ class PlayerPanelFocusUiTest {
         compose.waitForIdle()
     }
 
-    private fun openChannels() {
+    private fun openChannels(expectedRow: String = "75") {
         compose.onNodeWithTag("player-more-list").performScrollToIndex(PlayerMoreAction.CHANNELS.ordinal)
         compose.onNodeWithTag("player-more-CHANNELS").performClick()
-        focusLatestDialog()
-        compose.waitForFocus("player-channel-75")
+        waitForChannelProjection()
+        focusLatestDialog("player-channel-list")
+        compose.waitForFocus("player-channel-$expectedRow")
     }
 
     private fun waitForChannelProjection() {
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithTag("player-channel-loading").fetchSemanticsNodes().isEmpty()
+            compose.onAllNodesWithTag("player-channel-list").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithTag("player-channel-loading").fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -91,7 +98,7 @@ class PlayerPanelFocusUiTest {
                     startWithCountries = true)
             }
         }
-        focusLatestDialog()
+        focusLatestDialog("live-countries")
         compose.waitForFocus("live-country-PL")
         compose.onNodeWithTag("live-country-PL").performClick()
         compose.waitForFocus("live-group-group:PL| Sport")
@@ -124,7 +131,7 @@ class PlayerPanelFocusUiTest {
                 PlayerChannelPanel(channels, 75, false, { played = it }, {}, { _, _ -> false })
             }
         }
-        focusLatestDialog()
+        focusLatestDialog("player-channel-list")
         compose.waitForFocus("player-channel-75")
         compose.onNodeWithTag("player-channel-75").performKeyInput {
             repeat(20) { pressKey(Key.DirectionDown) }
@@ -146,7 +153,7 @@ class PlayerPanelFocusUiTest {
                 PlayerChannelPanel(channels, 75, false, { played = it }, {}, { _, _ -> false })
             }
         }
-        focusLatestDialog()
+        focusLatestDialog("player-channel-list")
         compose.waitForFocus("player-channel-75")
         compose.onNodeWithTag("player-channel-list-second").assertIsDisplayed()
         compose.onNodeWithTag("player-channel-75").performKeyInput { pressKey(Key.DirectionLeft) }
@@ -162,22 +169,23 @@ class PlayerPanelFocusUiTest {
         board()
         openChannels()
         compose.onNodeWithTag("player-channels-close").performClick()
-        focusLatestDialog()
+        focusLatestDialog("player-more-list")
         compose.waitForFocus("player-more-CHANNELS")
     }
 
     @Test fun reopeningThePanelRecallsTheBrowsedRowOutsideTheInitialViewport() {
         board()
         openChannels()
-        // Channel 100 belongs to the second half (60..119), at local index 40.
-        compose.onNodeWithTag("player-channel-list-second").performScrollToIndex(40)
-        compose.onNodeWithTag("player-channel-100").performSemanticsAction(SemanticsActions.RequestFocus)
-        compose.onNodeWithTag("player-channels-close").performClick()
-        focusLatestDialog()
-        compose.waitForFocus("player-more-CHANNELS")
-        compose.onNodeWithTag("player-more-CHANNELS").performClick()
-        focusLatestDialog()
+        // Browse with actual remote input so pending restoration is cancelled
+        // before moving 25 rows beyond the initial viewport in the second column.
+        compose.onNodeWithTag("player-channel-75").performKeyInput {
+            repeat(25) { pressKey(Key.DirectionDown) }
+        }
         compose.waitForFocus("player-channel-100")
+        compose.onNodeWithTag("player-channels-close").performClick()
+        focusLatestDialog("player-more-list")
+        compose.waitForFocus("player-more-CHANNELS")
+        openChannels(expectedRow = "100")
         compose.onNodeWithTag("player-channel-100").assertIsDisplayed()
     }
 
@@ -194,14 +202,14 @@ class PlayerPanelFocusUiTest {
         board()
         compose.onNodeWithTag("player-more-list").performScrollToIndex(PlayerMoreAction.CHANNELS.ordinal)
         compose.onNodeWithTag("player-more-CHANNELS").performClick()
-        focusLatestDialog()
+        focusLatestDialog("player-channel-loading")
         compose.onNodeWithTag("player-channel-loading").assertIsDisplayed()
         compose.waitForFocus("player-channels-close")
         compose.runOnIdle { loading = false }
         waitForChannelProjection()
         compose.waitForFocus("player-channel-75")
         compose.onNodeWithTag("player-channels-close").performClick()
-        focusLatestDialog()
+        focusLatestDialog("player-more-list")
         compose.waitForFocus("player-more-CHANNELS")
     }
 
@@ -210,7 +218,7 @@ class PlayerPanelFocusUiTest {
         board()
         compose.onNodeWithTag("player-more-list").performScrollToIndex(PlayerMoreAction.CHANNELS.ordinal)
         compose.onNodeWithTag("player-more-CHANNELS").performClick()
-        focusLatestDialog()
+        focusLatestDialog("player-channel-loading")
         compose.waitForFocus("player-channels-close")
         compose.onNodeWithTag("player-channels-close").performKeyInput { pressKey(Key.DirectionDown) }
         compose.runOnIdle { loading = false }
