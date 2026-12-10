@@ -1,5 +1,7 @@
 package mnstudio.apps.mnstreamx.data.caption.direct
 
+import kotlinx.coroutines.delay
+
 /** Serial MT only. Reclaim once at a safe graph boundary, then re-read the same
  * admission limits. The callback never closes active tensors or changes a budget. */
 internal class DirectSerialMemoryGate(private val read: () -> Sample,
@@ -35,6 +37,36 @@ internal class DirectSerialMemoryGate(private val read: () -> Sample,
         }
         // A free-RAM-only restart cannot establish recovery from an RSS refusal.
         val hasFreeRamBudget get() = reason != Reason.RSS && reason != Reason.INVALID
+    }
+
+    enum class AdmissionMode { FULL, SINGLE, REFUSED }
+    data class Admission(val initial: Probe, val final: Probe, val mode: AdmissionMode, val polls: Int)
+
+    /** Allow a constrained single-input serial route only at admission. All graph
+     * boundaries retain their original checks. Never relax system/RSS vetoes. */
+    suspend fun admit(onInitial: (Probe) -> Unit = {},
+        pause: suspend () -> Unit = { delay(250) }): Admission {
+        val initial = check("admission", 256)
+        onInitial(initial)
+        var latest = initial
+        var polls = 0
+        while (true) {
+            active()
+            if (latest.reason == null) return Admission(initial, latest, AdmissionMode.FULL, polls)
+            if (latest.reason != Reason.FREE) return Admission(initial, latest, AdmissionMode.REFUSED, polls)
+            // Single input only. The largest existing serial graph estimate is 192 MiB.
+            // This is a staged admission estimate, not a measured native peak.
+            val single = latest.copy(extraMiB = 192)
+            if (single.reason == null) return Admission(initial, single, AdmissionMode.SINGLE, polls)
+            if (polls >= 4) return Admission(initial, latest, AdmissionMode.REFUSED, polls)
+            // The released Vosk pages and system memory accounting may settle shortly.
+            // Do not repeatedly purge native memory or wait under a system/RSS veto.
+            pause()
+            active()
+            latest = latest.copy(after = read())
+            active()
+            polls++
+        }
     }
 
     fun check(stageName: String, extraMiB: Long): Probe {

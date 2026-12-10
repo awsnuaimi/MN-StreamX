@@ -17,4 +17,16 @@ class PolishCaptionPerformanceFormatTest {
         }
         assertNull(PolishCaptionWire.performanceLine("DIRECT_BOUNDARIES | 0 ms | separated=private"))
     }
+    @Test fun admissionAndReclaimDiagnosticsCrossProcessBoundaryWithoutContent() {
+        for (line in listOf(
+            "DIRECT_ADMISSION | 0 ms | mode=SINGLE,polls=0,free_mb=329,required_mb=288",
+            "DIRECT_RECLAIM_PHASE | 200 ms | stage=ADMISSION,ok=true",
+            "DIRECT_RECLAIM_FREE | 0 ms | before_mb=300,after_mb=329",
+            "DIRECT_RECLAIM_RSS | 0 ms | before_mb=61,after_mb=60",
+            "DIRECT_MEMORY_PHASE | 0 ms | stage=ADMISSION,extra_mb=256,reason=FREE")) {
+            assertNotNull(PolishCaptionWire.performanceLine(line))
+            assertNull(PolishCaptionWire.performanceLine("$line,text=private"))
+        }
+        assertNull(PolishCaptionWire.performanceLine("DIRECT_ADMISSION | 0 ms | mode=SINGLE,polls=5,free_mb=329,required_mb=288"))
+    }
 }

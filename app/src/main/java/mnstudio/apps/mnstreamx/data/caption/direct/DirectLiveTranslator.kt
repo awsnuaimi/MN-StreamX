@@ -62,7 +62,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
         NativeWhisper().trimMemory(); true
     } catch (_: LinkageError) { false }
 
-    private fun guard(probe: DirectSerialMemoryGate.Probe, elapsed: Long) {
+    private fun recordReclaim(probe: DirectSerialMemoryGate.Probe, elapsed: Long) {
         val memory = probe.after
         if (probe.trimAttempted) {
             CaptionDiagnosticJournal.record("DIRECT_RECLAIM_PHASE", elapsed,
@@ -72,6 +72,10 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             CaptionDiagnosticJournal.record("DIRECT_RECLAIM_RSS", 0,
                 "before_mb=${probe.before.rssKiB / 1024},after_mb=${memory.rssKiB / 1024}")
         }
+    }
+
+    private fun guard(probe: DirectSerialMemoryGate.Probe) {
+        val memory = probe.after
         val reason = probe.reason ?: return
         CaptionDiagnosticJournal.record("DIRECT_MEMORY_PHASE", 0,
             "stage=${probe.stage.name},extra_mb=${probe.extraMiB},reason=${reason.name}")
@@ -126,7 +130,8 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             if (stage != previous || sampled == Long.MIN_VALUE || now - sampled >= 250) {
                 previous = stage; sampled = now
                 val probe = serialMemory.check(stage, extra)
-                guard(probe, SystemClock.elapsedRealtime() - now)
+                recordReclaim(probe, SystemClock.elapsedRealtime() - now)
+                guard(probe)
             }
         }
         try {
@@ -151,7 +156,15 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             }
             results.deliverEmptyInputs()
             if (chunks.isEmpty()) return
-            checkpoint("admission", 256)
+            val admissionStarted = SystemClock.elapsedRealtime()
+            val admission = serialMemory.admit(onInitial = { probe ->
+                recordReclaim(probe, SystemClock.elapsedRealtime() - admissionStarted)
+            })
+            CaptionDiagnosticJournal.record("DIRECT_ADMISSION", SystemClock.elapsedRealtime() - admissionStarted,
+                "mode=${admission.mode.name},polls=${admission.polls},free_mb=${admission.final.after.availableBytes / DirectLabPolicy.MIB},required_mb=${CaptionResourcePolicy.ceilingMb(admission.final.requiredBytes)}")
+            guard(admission.final)
+            checkCall()
+            val singleOnly = admission.mode == DirectSerialMemoryGate.AdmissionMode.SINGLE
             checkpoint("tokenizer", 64)
             val tokenizerStarted = SystemClock.elapsedRealtime()
             DirectLabEngine(folder, ::checkpoint).use { engine ->
@@ -160,7 +173,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
                 while (offset < chunks.size) {
                     checkpoint("group-start", 0)
                     val available = memory()
-                    val size = DirectLivePolicy.groupSize(chunks.size - offset, available.availableBytes, available.rssKiB)
+                    val size = if (singleOnly) 1 else DirectLivePolicy.groupSize(chunks.size - offset, available.availableBytes, available.rssKiB)
                     val batch = chunks.subList(offset, offset + size)
                     val seen = BooleanArray(size)
                     fun accept(index: Int, value: String) {

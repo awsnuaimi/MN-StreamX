@@ -1,5 +1,6 @@
 package mnstudio.apps.mnstreamx.data.caption.direct
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CancellationException
@@ -136,6 +137,79 @@ class DirectSerialMemoryGateTest {
         assertEquals(Long.MAX_VALUE, huge.requiredBytes); assertEquals(DirectSerialMemoryGate.Reason.FREE, huge.reason)
         assertThrows(IllegalArgumentException::class.java) {
             DirectSerialMemoryGate({ error("read") }, { true }, {}).check("admission", -1)
+        }
+    }
+    @Test fun reported329MiBUsesSingleModeWithoutWaitingOrLoweringGraphGuards() = runBlocking {
+        var trims = 0
+        val gate = DirectSerialMemoryGate({ sample(free = 329, rss = 60 * 1024L) }, { trims++; true }, {})
+        val result = gate.admit(pause = { error("unnecessary wait") })
+        assertEquals(DirectSerialMemoryGate.AdmissionMode.SINGLE, result.mode)
+        assertEquals(352 * mib, result.initial.requiredBytes)
+        assertEquals(288 * mib, result.final.requiredBytes)
+        assertEquals(1, trims)
+        assertEquals(0, result.polls)
+        assertNull(gate.check("load:decoder_model.onnx", 192).reason)
+    }
+
+    @Test fun fullAdmissionDoesNotWaitOrTrim() = runBlocking {
+        val gate = DirectSerialMemoryGate({ sample(free = 400) }, { error("trim") }, {})
+        val result = gate.admit(pause = { error("wait") })
+        assertEquals(DirectSerialMemoryGate.AdmissionMode.FULL, result.mode)
+        assertEquals(352 * mib, result.final.requiredBytes)
+    }
+
+    @Test fun lowFreeRamCanRecoverAfterOnePollButCannotSkipTheReserve() = runBlocking {
+        val values = ArrayDeque(listOf(sample(free = 270), sample(free = 280), sample(free = 329)))
+        var waits = 0
+        val result = DirectSerialMemoryGate({ values.removeFirst() }, { true }, {})
+            .admit(pause = { waits++ })
+        assertEquals(DirectSerialMemoryGate.AdmissionMode.SINGLE, result.mode)
+        assertEquals(1, waits)
+        assertEquals(1, result.polls)
+    }
+
+    @Test fun persistentDeficitRemainsRefusedAfterFourPolls() = runBlocking {
+        var reads = 0; var trims = 0
+        val result = DirectSerialMemoryGate({ reads++; sample(free = 288) }, { trims++; true }, {})
+            .admit(pause = {})
+        assertEquals(DirectSerialMemoryGate.AdmissionMode.REFUSED, result.mode)
+        assertEquals(6, reads)
+        assertEquals(1, trims)
+        assertEquals(4, result.polls)
+    }
+
+    @Test fun androidLowMemoryAndRssVetoesCannotUseSingleMode() = runBlocking {
+        for (blocked in listOf(sample(free = 329, low = true),
+            sample(free = 329, rss = DirectLivePolicy.RSS_LIMIT_KIB + 1), sample(free = 329, rss = 0))) {
+            val result = DirectSerialMemoryGate({ blocked }, { true }, {}).admit(pause = { error("wait") })
+            assertEquals(DirectSerialMemoryGate.AdmissionMode.REFUSED, result.mode)
+        }
+    }
+
+    @Test fun aNewSystemVetoEndsPollingImmediately() = runBlocking {
+        val values = ArrayDeque(listOf(sample(free = 270), sample(free = 280), sample(free = 400, low = true)))
+        val result = DirectSerialMemoryGate({ values.removeFirst() }, { true }, {}).admit(pause = {})
+        assertEquals(DirectSerialMemoryGate.AdmissionMode.REFUSED, result.mode)
+        assertEquals(DirectSerialMemoryGate.Reason.SYSTEM, result.final.reason)
+        assertEquals(1, result.polls)
+    }
+
+    @Test fun systemThresholdStillOverridesThe96MiBReserveInSingleMode() = runBlocking {
+        val result = DirectSerialMemoryGate({ sample(free = 329, threshold = 150) }, { true }, {})
+            .admit(pause = {})
+        assertEquals(DirectSerialMemoryGate.AdmissionMode.REFUSED, result.mode)
+    }
+
+    @Test fun cancellationDuringPollPreventsMoreReads() = runBlocking {
+        var reads = 0; var stopped = false
+        val gate = DirectSerialMemoryGate({ reads++; sample(free = 270) }, { true }, {
+            if (stopped) throw CancellationException("stop")
+        })
+        try {
+            gate.admit(pause = { stopped = true })
+            fail("Expected cancellation")
+        } catch (_: CancellationException) {
+            assertEquals(2, reads)
         }
     }
 }
