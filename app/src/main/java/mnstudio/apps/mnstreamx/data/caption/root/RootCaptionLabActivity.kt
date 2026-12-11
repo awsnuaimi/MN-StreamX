@@ -110,13 +110,23 @@ class RootCaptionLabActivity : Activity() {
         }
         choices += replayButton; column.addView(replayButton)
         column.addView(TextView(this).apply {
-            text = "Test 12: Erst Test 2 mit dieser App-Version erneut ausführen und den Gewichtsspeicher (Test 1) vorbereiten. Lädt jeweils nur einen Graphen aus dem gemeinsamen Speicher. Vergleicht dieselben festen Texte mit Test 2. 384 MiB RSS, ein MT-Thread, keine Live-Freigabe. Während des Tests keine Wiedergabe starten."
+            text = "Test 12: Erst Test 2 mit dieser App-Version erneut ausführen und den Gewichtsspeicher (Test 1) vorbereiten. Lädt jeweils nur einen Graphen aus dem gemeinsamen Speicher. Vergleicht dieselben festen Texte mit Test 2. 384 MiB RSS, ein MT-Thread. Bei bestandenem, schnellerem oder gleich schnellem Vergleich und geprüftem Speicher wird dieser serielle Kandidat beim nächsten Untertitelstart verwendet. Kein Nachweis für Live-Sicherheit. Während des Tests keine Wiedergabe starten."
         })
         val sharedSerialButton = Button(this).apply {
             text = "12. Seriellen Kern mit gemeinsamen Gewichten vergleichen"
             setOnClickListener { start("serial-shared-control") }
         }
         choices += sharedSerialButton; column.addView(sharedSerialButton)
+        column.addView(TextView(this).apply {
+            text = "Tests 13–15: Nach Test 2 und 12 derselben App-Version. Jeweils neu öffnen. Gleiche Texte und gemeinsamer Speicher, 2/3/4 MT-Threads, 384 MiB RSS. Keine Wiedergabe. Die Live-Übersetzung bleibt bei einem Thread. Test 12 qualifiziert nur den seriellen Kandidaten; Live-Sicherheit muss separat geprüft werden."
+        })
+        for (threads in 2..4) {
+            val button = Button(this).apply {
+                text = "${11 + threads}. Seriellen gemeinsamen Kern mit $threads MT-Threads testen"
+                setOnClickListener { start("${SerialSharedPolicy.MODE}-${threads}t") }
+            }
+            choices += button; column.addView(button)
+        }
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
         closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }

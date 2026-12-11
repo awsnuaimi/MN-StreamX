@@ -3,6 +3,8 @@ package mnstudio.apps.mnstreamx.data.caption.direct
 import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
+import mnstudio.apps.mnstreamx.BuildConfig
+import mnstudio.apps.mnstreamx.data.caption.root.SerialSharedQualification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -22,6 +24,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Used exclusively by the isolated Polish caption service, under its model-tree lock. */
 internal class DirectLiveTranslator(context: Context, private val fallback: CaptionTranslator) : CaptionTranslator, ProgressiveCaptionTranslator {
     private val folder = context.noBackupFilesDir.resolve("direct-lab/phase5-model")
+    private val sharedRoot = context.noBackupFilesDir.resolve("root-caption-lab")
+    private var sharedChecked = false
+    private var sharedFolder: File? = null
+    private var sharedGroups = 0L
+    private var originalGroups = 0L
+    private var sharedFallbacks = 0L
+    private var sharedVerifyMs = 0L
+    private var sharedReason = "UNCHECKED"
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     private val cancelled = AtomicBoolean(false)
     private var verified = false
@@ -50,9 +60,39 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             DirectLabBundle.verify(folder)
             verified = true
         }
-        currentCoroutineContext().ensureActive()
+        if (!sharedChecked) {
+            // Called under the service model-tree lock, before live speech opens.
+            // A stale/invalid report or store keeps the original route available.
+            val coroutine = currentCoroutineContext()
+            val begin = SystemClock.elapsedRealtime()
+            fun active() {
+                coroutine.ensureActive()
+                if (cancelled.get()) throw CancellationException("Caption stopped")
+            }
+            sharedFolder = try {
+                active()
+                val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+                if (info.lowMemory || info.availMem <= maxOf(info.threshold, 96 * DirectLabPolicy.MIB)) {
+                    sharedReason = "MEMORY"; null
+                } else {
+                    SerialSharedQualification.validate(sharedRoot, BuildConfig.VERSION_CODE.toLong(), ::active)
+                        .also { sharedReason = "QUALIFIED" }
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { sharedReason = "UNQUALIFIED"; null }
+            active()
+            sharedChecked = true
+            sharedVerifyMs = SystemClock.elapsedRealtime() - begin
+        }
+        CaptionDiagnosticJournal.record("DIRECT_SHARED_ROUTE", sharedVerifyMs, "reason=$sharedReason")
+        recordSharedTotals()
         CaptionDiagnosticJournal.record("DIRECT_ROUTE", 0, "route=pl-ar")
         progress(100)
+    }
+
+    private fun recordSharedTotals() {
+        CaptionDiagnosticJournal.record("DIRECT_SHARED_TOTAL", 0,
+            "mode=${if (sharedFolder != null) "SHARED" else "ORIGINAL"},shared=${sharedGroups.coerceAtMost(999999999)},original=${originalGroups.coerceAtMost(999999999)},fallback=${sharedFallbacks.coerceAtMost(999999999)},verify_ms=${sharedVerifyMs.coerceIn(0, 999999999999L)}")
     }
 
     private fun memory(): DirectSerialMemoryGate.Sample {
@@ -170,14 +210,18 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             val singleOnly = admission.mode == DirectSerialMemoryGate.AdmissionMode.SINGLE
             checkpoint("tokenizer", 64)
             val tokenizerStarted = SystemClock.elapsedRealtime()
-            workProfile.measure(DirectWorkProfile.Scope.MT_ENGINE_SETUP) {
-                val vocabulary = vocabularyCache.acquire(build = {
+            val vocabulary = workProfile.measure(DirectWorkProfile.Scope.MT_ENGINE_SETUP) {
+                vocabularyCache.acquire(build = {
                     workProfile.measure(DirectWorkProfile.Scope.MT_VOCAB_BUILD) {
                         DirectVocabularyReader.read(folder) { checkpoint("vocabulary", 0) }
                     }
                 }, onReuse = { workProfile.measure(DirectWorkProfile.Scope.MT_VOCAB_REUSE) { checkCall() } })
-                DirectLabEngine(folder, vocabulary, workProfile, ::checkpoint)
-            }.use { engine ->
+            }
+            fun newEngine(): DirectLabEngine = workProfile.measure(DirectWorkProfile.Scope.MT_ENGINE_SETUP) {
+                DirectLabEngine(folder, null, vocabulary, workProfile, sharedFolder ?: folder, checkpoint = ::checkpoint)
+            }
+            var engine: DirectLabEngine? = newEngine()
+            try {
                 CaptionDiagnosticJournal.record("DIRECT_TOKENIZER", SystemClock.elapsedRealtime() - tokenizerStarted, "stage=OPEN")
                 var offset = 0
                 while (offset < chunks.size) {
@@ -192,16 +236,48 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
                         results.accept(offset + index, value)
                     }
                     val begin = SystemClock.elapsedRealtime()
-                    engine.translate(batch, onRejected = { index, reason ->
-                        CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
-                        accept(index, "")
-                    }) { index, value, _ -> accept(index, value) }
+                    fun translate(input: List<String>, map: (Int) -> Int) {
+                        if (sharedFolder != null) sharedGroups++ else originalGroups++
+                        checkNotNull(engine).translate(input, onRejected = { index, reason ->
+                            CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
+                            accept(map(index), "")
+                        }) { index, value, _ -> accept(map(index), value) }
+                    }
+                    try { translate(batch) { it } }
+                    catch (error: DirectSharedGraphFailure) {
+                        if (sharedFolder == null) throw error
+                        // Disable shared for this translator even if cleanup or budget vetoes retry.
+                        sharedFolder = null
+                        sharedFallbacks++
+                        sharedReason = "NATIVE_FAILURE"
+                        CaptionDiagnosticJournal.record("DIRECT_SHARED_ROUTE", 0, "reason=$sharedReason")
+                        if (!DirectSharedRetry.allowed(error)) throw error
+                        val old = engine; engine = null
+                        old?.close() // All graph/state owners have already unwound.
+                        // No fresh deadline, no replay of any accepted/rejected chunk.
+                        // Retry only unresolved inputs, individually, under the original limits.
+                        val pending = DirectSharedRetry.pending(seen)
+                        if (pending.isNotEmpty()) {
+                            checkCall()
+                            val reclaimStarted = SystemClock.elapsedRealtime()
+                            val probe = serialMemory.check("admission", 192)
+                            recordReclaim(probe, SystemClock.elapsedRealtime() - reclaimStarted)
+                            guard(probe)
+                            checkpoint("tokenizer", 64)
+                            engine = newEngine()
+                            for (index in pending) translate(listOf(batch[index])) { index }
+                        } else {
+                            checkCall()
+                            checkpoint("tokenizer", 64)
+                            engine = newEngine()
+                        }
+                    }
                     check(seen.all { it }) { "Incomplete direct group" }
                     checkpoint("group-done", 0)
                     offset += size
                     CaptionDiagnosticJournal.record("DIRECT_BATCH", SystemClock.elapsedRealtime() - begin, "size=$size")
                 }
-            }
+            } finally { engine?.close() }
             checkpoint("finished", 0)
             check(results.complete) { "Incomplete direct utterance" }
         } catch (error: CaptionMemoryException) {
@@ -213,6 +289,7 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             runCatching { trimNative() }
             // Publish even for a deadline or partial result; no source text or tokens.
             runCatching { DirectLiveWorkTotals.record(workProfile) }
+            runCatching { recordSharedTotals() }
         }
     }
 

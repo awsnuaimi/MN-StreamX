@@ -47,6 +47,13 @@ class PolishCaptionPerformanceFormatTest {
             assertNull(PolishCaptionWire.summaryLine("$line,text=private"))
         }
     }
+    @Test fun sharedRouteDiagnosticsAreStrictAndContentFree() {
+        assertNotNull(PolishCaptionWire.performanceLine("DIRECT_SHARED_ROUTE | 23 ms | reason=QUALIFIED"))
+        assertNull(PolishCaptionWire.performanceLine("DIRECT_SHARED_ROUTE | 0 ms | reason=private"))
+        val line = "DIRECT_SHARED_TOTAL | 0 ms | mode=SHARED,shared=12,original=0,fallback=0,verify_ms=1500"
+        assertNotNull(PolishCaptionWire.summaryLine(line))
+        assertNull(PolishCaptionWire.summaryLine("$line,text=private"))
+    }
     @org.junit.Test fun vocabularyTotalsAreStrictAndContentFree() {
         check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=1,reuse=54,build_ms=800") != null)
         check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=1,reuse=54,build_ms=800,text=secret") == null)

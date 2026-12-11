@@ -15,11 +15,12 @@ internal class MappedCaptionSession private constructor(override val session: Or
     }
     companion object {
         fun open(environment: OrtEnvironment, file: File, optimize: Boolean = false,
-            optimizedOutput: File? = null): MappedCaptionSession {
+            optimizedOutput: File? = null, intraOpThreads: Int = 1): MappedCaptionSession {
+            require(intraOpThreads in 1..4)
             require(optimizedOutput == null || optimize)
             val options = OrtSession.SessionOptions()
             try {
-                options.setIntraOpNumThreads(1); options.setInterOpNumThreads(1)
+                options.setIntraOpNumThreads(intraOpThreads); options.setInterOpNumThreads(1)
                 options.setCPUArenaAllocator(false); options.setMemoryPatternOptimization(false)
                 options.setOptimizationLevel(if (optimize) OrtSession.SessionOptions.OptLevel.EXTENDED_OPT
                     else OrtSession.SessionOptions.OptLevel.NO_OPT)
@@ -36,7 +37,10 @@ internal class MappedCaptionSession private constructor(override val session: Or
                     options.addConfigEntry("session.optimized_model_external_initializers_min_size_in_bytes", "65536")
                 }
                 return MappedCaptionSession(environment.createSession(file.absolutePath, options), options)
-            } catch (error: Throwable) { options.close(); throw error }
+            } catch (error: Throwable) {
+                try { options.close() } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+                throw error
+            }
         }
     }
 }

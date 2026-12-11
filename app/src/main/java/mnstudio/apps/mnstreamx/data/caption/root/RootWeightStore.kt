@@ -24,10 +24,11 @@ internal object RootWeightStore {
         val weights_bytes: Long, val weights_sha256: String, val vocabulary_sha256: String)
     private val names get() = DirectLabPolicy.graphs.keys.toList()
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
-    fun hash(file: File): String = RandomAccessFile(file, "r").use { hash(it, 0, it.length()) }
-    private fun hash(file: RandomAccessFile, offset: Long, size: Long): String {
+    fun hash(file: File, checkActive: () -> Unit = {}): String =
+        RandomAccessFile(file, "r").use { hash(it, 0, it.length(), checkActive) }
+    private fun hash(file: RandomAccessFile, offset: Long, size: Long, checkActive: () -> Unit = {}): String {
         val digest = MessageDigest.getInstance("SHA-256"); file.seek(offset)
-        transfer(file, size) { b, n -> digest.update(b, 0, n) }
+        transfer(file, size) { b, n -> checkActive(); digest.update(b, 0, n) }
         return hex(digest.digest())
     }
     private fun transfer(file: RandomAccessFile, size: Long, consume: (ByteArray, Int) -> Unit) {
@@ -132,31 +133,32 @@ internal object RootWeightStore {
             return manifest
         } finally { if (staging.exists()) staging.deleteRecursively() }
     }
-    fun validate(folder: File): Manifest {
+    fun validate(folder: File, checkActive: () -> Unit = {}): Manifest {
+        checkActive()
         val file = folder.resolve("resident-manifest.json")
         require(file.length() in 1..256000)
         val m = file.reader(Charsets.UTF_8).use { Gson().fromJson(it, Manifest::class.java) }
         require(m.schema == 1 && m.kind == "mnx-root-shared-weights" && m.numeric_transform == "none")
         require(m.graphs.map { it.name } == names && m.weights.size in 1..512)
         val data = folder.resolve("shared.bin")
-        require(m.weights_bytes in 1..200_000_000 && data.length() == m.weights_bytes && hash(data) == m.weights_sha256)
+        require(m.weights_bytes in 1..200_000_000 && data.length() == m.weights_bytes && hash(data, checkActive) == m.weights_sha256)
         var end = 0L
         RandomAccessFile(data, "r").use { input ->
             m.weights.forEachIndexed { i, w ->
                 require(w.id == i && w.offset % ALIGN == 0L && w.offset >= end && w.bytes == byteSize(w.dtype, w.shape))
                 require(w.bytes >= 65536 && w.offset <= data.length() - w.bytes && w.graphs.isNotEmpty() && w.graphs.distinct().size == w.graphs.size && w.graphs.all { it in names })
-                require(hash(input, w.offset, w.bytes) == w.sha256)
+                require(hash(input, w.offset, w.bytes, checkActive) == w.sha256)
                 end = w.offset + w.bytes
             }
         }
         for (g in m.graphs) {
             require(g.source_sha256 == DirectLabPolicy.graphs.getValue(g.name).sha256)
-            require(g.bytes in 1..4_000_000 && folder.resolve(g.name).length() == g.bytes && hash(folder.resolve(g.name)) == g.sha256)
+            require(g.bytes in 1..4_000_000 && folder.resolve(g.name).length() == g.bytes && hash(folder.resolve(g.name), checkActive) == g.sha256)
             require(g.bindings.map { it.name }.distinct().size == g.bindings.size && g.bindings.isNotEmpty())
             require(g.bindings.all { it.weight_id in m.weights.indices && g.name in m.weights[it.weight_id].graphs })
         }
         for (w in m.weights) require(w.graphs.toSet() == m.graphs.filter { g -> g.bindings.any { it.weight_id == w.id } }.map { it.name }.toSet())
-        require(hash(folder.resolve("vocab.bin")) == m.vocabulary_sha256)
+        require(hash(folder.resolve("vocab.bin"), checkActive) == m.vocabulary_sha256)
         return m
     }
 }

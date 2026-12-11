@@ -2,6 +2,7 @@ package mnstudio.apps.mnstreamx.data.caption.direct
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OnnxTensorLike
+import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import mnstudio.apps.mnstreamx.data.caption.MappedCaptionSession
@@ -20,6 +21,7 @@ internal class DirectLabEngine(private val folder: File,
     private val resident: RootResidentRuntime?, compact: MarianVocabulary?,
     private val profile: DirectWorkProfile?,
     private val graphFolder: File = folder,
+    private val intraOpThreads: Int = 1,
     private val checkpoint: (String, Long) -> Unit) : AutoCloseable {
     constructor(folder: File, checkpoint: (String, Long) -> Unit) : this(folder, null, null, null, checkpoint = checkpoint)
     constructor(folder: File, resident: RootResidentRuntime?, compact: CompactCaptionVocabulary?,
@@ -55,12 +57,25 @@ internal class DirectLabEngine(private val folder: File,
         DirectEngineFailure(DirectEngineFault.OUTPUT_MISSING)
     } as? OnnxTensor ?: throw DirectEngineFailure(DirectEngineFault.OUTPUT_TYPE)
 
+    // Only known native/decoder failures may request a serial retry. Resource guards,
+    // deadlines, cancellation and callback failures must propagate unchanged.
+    private inline fun <T> graphWork(block: () -> T): T = try { block() }
+    catch (error: OrtException) {
+        if (resident == null && graphFolder != folder && error.suppressed.isEmpty())
+            throw DirectSharedGraphFailure(error)
+        throw error
+    } catch (error: DirectEngineFailure) {
+        if (resident == null && graphFolder != folder && error.suppressed.isEmpty())
+            throw DirectSharedGraphFailure(error)
+        throw error
+    }
+
     private fun open(name: String, extra: Long): CaptionGraphSession =
         profileWork(profile, DirectWorkProfile.Scope.MT_GRAPH_OPEN) {
             if (resident != null) resident.acquire(name) else {
                 checkpoint("load:$name", extra)
-                // Existing ARMv7 profile: no graph optimizers, one thread, no prepacking.
-                MappedCaptionSession.open(env, graphFolder.resolve(name))
+                // Only isolated lab callers may request more than the live default of one thread.
+                graphWork { MappedCaptionSession.open(env, graphFolder.resolve(name), intraOpThreads = intraOpThreads) }
             }
         }
 
@@ -77,8 +92,8 @@ internal class DirectLabEngine(private val folder: File,
             val owner = if (binding.fromFirst) state.first else state.past
             feed[binding.input] = value(owner ?: throw DirectEngineFailure(DirectEngineFault.CACHE_STATE), binding.output)
         }
-        val decoded = buffers.run(session, feed, state.history.lastOrNull() ?: config.start,
-            config.pad, config.start, state.history)
+        val decoded = graphWork { buffers.run(session, feed, state.history.lastOrNull() ?: config.start,
+            config.pad, config.start, state.history) }
         val result = decoded.result
         val old = state.past
         if (first) state.first = result
@@ -112,7 +127,7 @@ internal class DirectLabEngine(private val folder: File,
                     states.add(state)
                     tensor(ids).use { input ->
                         state.encoded = profileWork(profile, DirectWorkProfile.Scope.ENCODER_RUN) {
-                            encoder.session.run(mapOf("input_ids" to input, "attention_mask" to state.mask))
+                            graphWork { encoder.session.run(mapOf("input_ids" to input, "attention_mask" to state.mask)) }
                         }
                     }
                 }

@@ -53,10 +53,12 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             result("replay_completed", false)
         }
         result("decoder_io_policy", mnstudio.apps.mnstreamx.data.caption.direct.DirectDecoderBuffers.POLICY)
-        val mtThreads = RootLabThreadPolicy.intraOpThreads(mode)
+        val sharedThreads = SerialSharedPolicy.threads(mode)
+        val mtThreads = sharedThreads ?: RootLabThreadPolicy.intraOpThreads(mode)
         result("mt_intra_op_threads", mtThreads); result("mt_inter_op_threads", 1)
         result("available_processors", Runtime.getRuntime().availableProcessors())
-        if (mtThreads == 2) result("thread_policy", RootLabThreadPolicy.POLICY)
+        if (sharedThreads != null) result("thread_policy", "serial-shared-lab-v1")
+        else if (mtThreads == 2) result("thread_policy", RootLabThreadPolicy.POLICY)
         memoryCheck("admission", 32)
         if (mode == "prepare") {
             kotlinx.coroutines.runBlocking { RootWeightStore.prepare(source, derived) { memoryCheck(it) } }
@@ -76,24 +78,38 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 result("initialization_ms", clock() - started)
                 controls(engine, samples)
             }
-        } else if (mode == "serial-shared-control") {
-            // Never enable a live route here. Compare only verified, app-owned derivatives
-            // in the isolated lab, with the original single-thread serial control.
+        } else if (sharedThreads != null) {
+            // Compare verified app-owned derivatives in isolation. No live playback
+            // or thread activation here; the service checks the completed T1 evidence separately.
             val baseline = saved("serial-control")
             check(baseline != null && baseline.optLong("build_code") == BuildConfig.VERSION_CODE.toLong() &&
-                baseline.optBoolean("fresh_process") && baseline.optInt("mt_intra_op_threads") == 1) { "run-controls-first" }
+                baseline.optBoolean("fresh_process") && baseline.optInt("mt_intra_op_threads") == 1 &&
+                baseline.optInt("mt_inter_op_threads") == 1) { "run-controls-first" }
             check(derived.isDirectory) { "prepare-root-store-first" }
             memoryCheck("shared-store-verify", 32)
             val verifyStarted = clock()
             val manifest = RootWeightStore.validate(derived)
+            val digest = RootWeightStore.hash(derived.resolve("resident-manifest.json"))
+            if (sharedThreads > 1) {
+                // Compare only after the current-build, single-thread shared control passed.
+                val sharedBaseline = saved(SerialSharedPolicy.MODE)
+                check(sharedBaseline != null && sharedBaseline.optLong("build_code") == BuildConfig.VERSION_CODE.toLong() &&
+                    sharedBaseline.optString("parity_with_serial") == "passed" &&
+                    sharedBaseline.optBoolean("fresh_process") && sharedBaseline.optInt("mt_intra_op_threads") == 1 &&
+                    sharedBaseline.optInt("mt_inter_op_threads") == 1 &&
+                    sharedBaseline.optString("shared_manifest_sha256") == digest) { "run-controls-first" }
+                result("shared_t1_translation_ms", sharedBaseline.optLong("translation_ms"))
+                result("shared_t1_peak_rss_kib", sharedBaseline.optLong("peak_sampled_rss_kib"))
+            }
+            result("shared_manifest_sha256", digest)
             result("shared_verify_ms", clock() - verifyStarted)
-            result("graph_policy", "serial-external-shared-v1")
+            result("graph_policy", SerialSharedPolicy.GRAPH_POLICY)
             result("shared_bytes", manifest.weights_bytes)
             result("live_qualified", false)
             memoryCheck("shared-store-verified", 32)
             val engineStarted = clock()
             work.measure(Scope.MT_ENGINE_SETUP) {
-                DirectLabEngine(source, null, null, work, derived) { stage, reserve ->
+                DirectLabEngine(source, null, null, work, derived, intraOpThreads = sharedThreads) { stage, reserve ->
                     memoryCheck(stage, reserve, persist = stage.startsWith("load:"), scope = Scope.MT_CHECK)
                 }
             }.use { engine ->
