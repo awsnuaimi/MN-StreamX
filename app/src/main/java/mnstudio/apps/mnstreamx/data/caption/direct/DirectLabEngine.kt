@@ -74,7 +74,7 @@ internal class DirectLabEngine(private val folder: File,
         profileWork(profile, DirectWorkProfile.Scope.MT_GRAPH_OPEN) {
             if (resident != null) resident.acquire(name) else {
                 checkpoint("load:$name", extra)
-                // Only isolated lab callers may request more than the live default of one thread.
+                // Live callers are separately limited to qualified T1/T2; lab callers may test T3/T4.
                 graphWork { MappedCaptionSession.open(env, graphFolder.resolve(name), intraOpThreads = intraOpThreads) }
             }
         }

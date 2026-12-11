@@ -56,8 +56,15 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         val sharedThreads = SerialSharedPolicy.threads(mode)
         val mtThreads = sharedThreads ?: RootLabThreadPolicy.intraOpThreads(mode)
         result("mt_intra_op_threads", mtThreads); result("mt_inter_op_threads", 1)
-        result("available_processors", Runtime.getRuntime().availableProcessors())
+        val processors = Runtime.getRuntime().availableProcessors()
+        result("available_processors", processors)
+        if (RootLabThreadPolicy.standardContinuous(mode) || mode == RootLabThreadPolicy.CONTROL_THREE) {
+            check(processors >= mtThreads) { "unsupported-thread-count" }
+            result("live_qualified", false)
+        }
         if (sharedThreads != null) result("thread_policy", "serial-shared-lab-v1")
+        else if (RootLabThreadPolicy.standardContinuous(mode) || mode == RootLabThreadPolicy.CONTROL_THREE)
+            result("thread_policy", RootLabThreadPolicy.STANDARD_POLICY)
         else if (mtThreads == 2) result("thread_policy", RootLabThreadPolicy.POLICY)
         memoryCheck("admission", 32)
         if (mode == "prepare") {
@@ -120,8 +127,34 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         } else {
             require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
                 RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE,
-                RootLabReplayPolicy.MODE))
+                RootLabReplayPolicy.MODE, RootLabThreadPolicy.STANDARD_TWO, RootLabThreadPolicy.CONTROL_THREE,
+                RootLabThreadPolicy.STANDARD_THREE))
             check(derived.isDirectory) { "prepare-root-store-first" }
+            // Bind the new strict-memory continuous experiments to matching
+            // resident (not serial-external) controls from this build and store.
+            if (RootLabThreadPolicy.standardContinuous(mode) || RootLabThreadPolicy.residentControl(mode)) {
+                val digest = RootWeightStore.hash(derived.resolve("resident-manifest.json"))
+                result("shared_manifest_sha256", digest)
+                if (RootLabThreadPolicy.standardContinuous(mode)) {
+                    val control = saved(checkNotNull(RootLabThreadPolicy.requiredControl(mode)))
+                    check(control != null && control.optLong("build_code") == BuildConfig.VERSION_CODE.toLong() &&
+                        control.optBoolean("fresh_process") && control.optInt("mt_inter_op_threads") == 1 &&
+                        control.optString("shared_manifest_sha256") == digest &&
+                        control.optString("memory_profile") == "STANDARD" &&
+                        control.optLong("rss_limit_kib") == SerialSharedPolicy.MAX_RSS_KIB &&
+                        control.optLong("peak_sampled_rss_kib") in 1..SerialSharedPolicy.MAX_RSS_KIB &&
+                        control.optLong("process_hwm_kib") in control.optLong("peak_sampled_rss_kib")..SerialSharedPolicy.MAX_RSS_KIB &&
+                        control.getJSONArray("samples").length() == TEXTS.size) { "run-controls-first" }
+                    result("resident_control_mode", control.optString("mode"))
+                    result("resident_control_translation_ms", control.optLong("translation_ms"))
+                    result("live_qualified", false)
+                }
+                if (mode == RootLabThreadPolicy.CONTROL_THREE || mode == RootLabThreadPolicy.CONTROL_MODE) {
+                    val baseline = saved("serial-control")
+                    check(baseline != null && baseline.optLong("build_code") == BuildConfig.VERSION_CODE.toLong() &&
+                        baseline.optBoolean("fresh_process")) { "run-controls-first" }
+                }
+            }
             var runtimeReady = false
             work.measure(Scope.MT_ENGINE_SETUP) {
                 RootResidentRuntime(derived, { stage ->
@@ -137,7 +170,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                     }.use { engine ->
                         result("initialization_ms", clock() - started)
                         result("shared_bytes", resident.sharedBytes); result("zero_copy_tensors", resident.sharedTensors)
-                        if (mode == "resident-control" || mode == RootLabThreadPolicy.CONTROL_MODE) {
+                        if (RootLabThreadPolicy.residentControl(mode)) {
                             controls(engine, samples); compareControls(samples)
                         } else speech(engine, resident, samples, capture)
                         work.measure(Scope.MT_PARK) { resident.park() }; memoryCheck("resident-parked")

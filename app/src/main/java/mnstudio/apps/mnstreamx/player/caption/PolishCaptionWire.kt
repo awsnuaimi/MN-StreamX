@@ -74,6 +74,8 @@ internal object PolishCaptionWire {
         "RESIDENT_AGE_TOTAL" to Regex("n=[0-9]{1,9},start_max_ms=[0-9]{1,12},end_max_ms=[0-9]{1,12}"),
         "DIRECT_MT_OPEN_TOTAL" to Regex("n=[0-9]{1,9},graph_ms=[0-9]{1,12},setup_ms=[0-9]{1,12},check_ms=[0-9]{1,12}"),
         "DIRECT_MT_RUN_TOTAL" to Regex("enc_ms=[0-9]{1,12},first_ms=[0-9]{1,12},past_ms=[0-9]{1,12},steps=[0-9]{1,9}"),
+        "DIRECT_THREAD_TIMING_TOTAL" to Regex("t1_ok=[0-9]{1,9},t1_ms=[0-9]{1,12},t2_ok=[0-9]{1,9},t2_ms=[0-9]{1,12}"),
+        "DIRECT_THREADS_TOTAL" to Regex("qualified=(true|false),t1=[0-9]{1,9},t2=[0-9]{1,9},reason=(ORIGINAL|UNQUALIFIED|CPU|THERMAL|MEMORY|WARMUP|COOLDOWN|BALANCED)"),
         "DIRECT_SHARED_TOTAL" to Regex("mode=(SHARED|ORIGINAL),shared=[0-9]{1,9},original=[0-9]{1,9},fallback=[0-9]{1,9},verify_ms=[0-9]{1,12}"),
         "DIRECT_VOCAB_TOTAL" to Regex("build=[0-9]{1,9},reuse=[0-9]{1,9},build_ms=[0-9]{1,12}"),
         "DIRECT_MT_JVM_TOTAL" to Regex("input_ms=[0-9]{1,12},copy_ms=[0-9]{1,12},select_ms=[0-9]{1,12},output_ms=[0-9]{1,12}"),

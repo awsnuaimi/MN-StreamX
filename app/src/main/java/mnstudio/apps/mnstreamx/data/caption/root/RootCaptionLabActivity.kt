@@ -52,7 +52,7 @@ class RootCaptionLabActivity : Activity() {
         super.onCreate(savedInstanceState); ensureProcess()
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
         val scroll = ScrollView(this).apply { addView(column) }; setContentView(scroll)
-        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Während Tests 1–5 und 8–11 keine Live-Wiedergabe starten.\nTests 1–4 und 8: 384 MiB RSS. Tests 5 und 9–11 sowie der freiwillige Live-Test: 448 MiB RSS und 352 MiB PSS. Der Live-Test bleibt bis zur ausdrücklichen Aktivierung aus." }
+        status = TextView(this).apply { textSize = 19f; text = "Neuer Untertitelkern – isolierter Versuch\nZuerst vorbereiten. Für jeden Test diese Seite schließen und erneut öffnen. Während aller isolierten Tests keine Live-Wiedergabe starten.\nTests 1–4 und 8: 384 MiB RSS. Tests 5 und 9–11 sowie der freiwillige Live-Test: 448 MiB RSS und 352 MiB PSS. Der Live-Test bleibt bis zur ausdrücklichen Aktivierung aus." }
         column.addView(status)
         for ((label, mode) in listOf("1. Gemeinsamen Gewichtsspeicher vorbereiten" to "prepare",
             "2. Seriellen Vergleich testen" to "serial-control", "3. Neuen Übersetzungskern testen" to "resident-control",
@@ -118,13 +118,23 @@ class RootCaptionLabActivity : Activity() {
         }
         choices += sharedSerialButton; column.addView(sharedSerialButton)
         column.addView(TextView(this).apply {
-            text = "Tests 13–15: Nach Test 2 und 12 derselben App-Version. Jeweils neu öffnen. Gleiche Texte und gemeinsamer Speicher, 2/3/4 MT-Threads, 384 MiB RSS. Keine Wiedergabe. Die Live-Übersetzung bleibt bei einem Thread. Test 12 qualifiziert nur den seriellen Kandidaten; Live-Sicherheit muss separat geprüft werden."
+            text = "Tests 13–15: Nach Test 2 und 12 derselben App-Version. Jeweils neu öffnen. Gleiche Texte und gemeinsamer Speicher, 2/3/4 MT-Threads, 384 MiB RSS. Keine Wiedergabe. Test 13 kann den seriellen Zwei-Thread-Kandidaten für einen ressourcengesteuerten Live-Versuch qualifizieren. Bei knappen Ressourcen bleibt ein Thread aktiv. Tests 14–15 bleiben rein experimentell."
         })
         for (threads in 2..4) {
             val button = Button(this).apply {
                 text = "${11 + threads}. Seriellen gemeinsamen Kern mit $threads MT-Threads testen"
                 setOnClickListener { start("${SerialSharedPolicy.MODE}-${threads}t") }
             }
+            choices += button; column.addView(button)
+        }
+        column.addView(TextView(this).apply {
+            text = "Tests 16–18: kontinuierliche synthetische Sprachprobe, 384 MiB RSS, keine Live-Freigabe. Erst Test 2 und 8 derselben Version, dann Test 16. Test 17 vor Test 18. Jeweils neu öffnen und Wiedergabe beenden."
+        })
+        for ((label, mode) in listOf(
+            "16. Kontinuierliche Sprache · 2 MT-Threads · 384 MiB" to RootLabThreadPolicy.STANDARD_TWO,
+            "17. Residenten Textvergleich mit 3 MT-Threads testen" to RootLabThreadPolicy.CONTROL_THREE,
+            "18. Kontinuierliche Sprache · 3 MT-Threads · 384 MiB" to RootLabThreadPolicy.STANDARD_THREE)) {
+            val button = Button(this).apply { text = label; setOnClickListener { start(mode) } }
             choices += button; column.addView(button)
         }
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }

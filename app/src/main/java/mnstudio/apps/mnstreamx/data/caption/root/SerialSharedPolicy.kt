@@ -1,6 +1,6 @@
 package mnstudio.apps.mnstreamx.data.caption.root
 
-/** Separate from resident trials: never changes live threads or resource limits. */
+/** Separate from resident trials; explicit T2 candidate validation does not certify live playback. */
 internal object SerialSharedPolicy {
     const val MODE = "serial-shared-control"
     const val GRAPH_POLICY = "serial-external-shared-v1"
@@ -25,4 +25,15 @@ internal object SerialSharedPolicy {
         e.hwm in e.peakRss..MAX_RSS_KIB && e.sampleCount == SAMPLE_COUNT &&
         digest.matches(Regex("[0-9a-f]{64}")) && e.storeDigest == digest &&
         baselineMs > 0 && e.translationMs in 1..baselineMs
+
+    fun qualifiesT2(candidate: Evidence, sharedT1: Evidence, build: Long, revision: String,
+        digest: String, originalMs: Long): Boolean {
+        if (!qualifies(sharedT1, build, revision, digest, originalMs)) return false
+        if (candidate.mode != "$MODE-2t" || candidate.threads != 2) return false
+        // The ordinary T1 qualification remains unchanged. Require an additional
+        // measurable gain and no material peak-memory regression for the T2 trial.
+        return qualifies(candidate.copy(mode = MODE, threads = 1), build, revision, digest,
+            sharedT1.translationMs - sharedT1.translationMs / 10) &&
+            candidate.hwm <= sharedT1.hwm + 16 * 1024L
+    }
 }

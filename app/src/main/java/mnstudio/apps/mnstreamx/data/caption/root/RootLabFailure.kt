@@ -12,7 +12,7 @@ internal object RootLabFailure {
     private val allowed = setOf("rss-limit", "projected-rss", "pss-limit", "projected-pss", "system-memory", "invalid-memory", "deadline", "cancelled",
         "guard-stopped", "translation-worker-stopped", "prepare-root-store-first", "install-polish-voice-first",
         "page-eviction-unavailable", "initializer-copy-refused", "run-controls-first", "control-output-mismatch",
-        "stop-captions-before-testing", "insufficient-storage", "speech-empty", "translation-all-rejected",
+        "stop-captions-before-testing", "unsupported-thread-count", "insufficient-storage", "speech-empty", "translation-all-rejected",
         "translation-outcome-duplicate", "translation-outcome-missing", "translation-rejection-unknown",
         "fixture-replay-empty", "fixture-replay-input-limit", "fixture-replay-invalid", "fixture-replay-ambiguous",
         "fixture-replay-incomplete",

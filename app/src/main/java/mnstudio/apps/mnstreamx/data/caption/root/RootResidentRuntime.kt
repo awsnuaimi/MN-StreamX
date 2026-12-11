@@ -28,7 +28,7 @@ internal class RootResidentRuntime(folder: File, private val checkpoint: (String
     val sharedBytes get() = manifest.weights_bytes
     val sharedTensors get() = weights.size
     init {
-        require(intraOpThreads in 1..2) { "unsupported-thread-count" }
+        require(intraOpThreads in 1..3) { "unsupported-thread-count" }
         require(ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN)
         try {
             mapping = RandomAccessFile(folder.resolve("shared.bin"), "r").use {

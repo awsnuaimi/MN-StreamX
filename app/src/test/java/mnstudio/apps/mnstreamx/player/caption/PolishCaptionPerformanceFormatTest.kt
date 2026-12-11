@@ -59,4 +59,17 @@ class PolishCaptionPerformanceFormatTest {
         check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=1,reuse=54,build_ms=800,text=secret") == null)
         check(PolishCaptionWire.summaryLine("DIRECT_VOCAB_TOTAL | 0 ms | build=-1,reuse=0,build_ms=0") == null)
     }
+    @Test fun adaptiveThreadTotalsDoNotAcceptPrivateFieldsOrUnknownReasons() {
+        val line = "DIRECT_THREADS_TOTAL | 0 ms | qualified=true,t1=2,t2=9,reason=BALANCED"
+        assertNotNull(PolishCaptionWire.summaryLine(line))
+        assertNull(PolishCaptionWire.summaryLine("$line,text=private"))
+        assertNull(PolishCaptionWire.summaryLine(line.replace("BALANCED", "unknown")))
+        assertNull(PolishCaptionWire.summaryLine(line.replace("t2=9", "t2=-1")))
+    }
+    @Test fun threadTimingTotalsSeparateCompletedWorkAndRejectUnexpectedContent() {
+        val line = "DIRECT_THREAD_TIMING_TOTAL | 0 ms | t1_ok=2,t1_ms=18000,t2_ok=9,t2_ms=54000"
+        assertNotNull(PolishCaptionWire.summaryLine(line))
+        assertNull(PolishCaptionWire.summaryLine("$line,text=private"))
+        assertNull(PolishCaptionWire.summaryLine(line.replace("t1_ok=2", "t1_ok=-2")))
+    }
 }

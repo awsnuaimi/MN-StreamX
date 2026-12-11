@@ -48,4 +48,20 @@ class RootLabThreadPolicyTest {
             assertFalse(RootLabThreadPolicy.comparisonReady(mode, "resident-control", "passed", 1))
         }
     }
+    @Test fun newContinuousModesNeedTheirOwnResidentControlsUnderStandardLimits() {
+        for ((mode, control, count) in listOf(
+            Triple(RootLabThreadPolicy.STANDARD_TWO, RootLabThreadPolicy.CONTROL_MODE, 2),
+            Triple(RootLabThreadPolicy.STANDARD_THREE, RootLabThreadPolicy.CONTROL_THREE, 3))) {
+            assertEquals(count, RootLabThreadPolicy.intraOpThreads(mode))
+            assertEquals(count, RootLabThreadPolicy.intraOpThreads(control))
+            assertEquals(control, RootLabThreadPolicy.requiredControl(mode))
+            assertTrue(RootLabThreadPolicy.comparisonReady(mode, control, "passed", count))
+            assertFalse(RootLabThreadPolicy.comparisonReady(mode, control, "passed", 1))
+            assertFalse(RootLabThreadPolicy.comparisonReady(mode, SerialSharedPolicy.MODE, "passed", count))
+            assertEquals(RootLabMemoryProfile.Limits.STANDARD, RootLabMemoryProfile.forMode(mode))
+            assertEquals(RootLabMemoryProfile.Limits.STANDARD, RootLabMemoryProfile.forMode(control))
+            assertTrue(RootLabThreadPolicy.standardContinuous(mode))
+            assertTrue(RootLabThreadPolicy.residentControl(control))
+        }
+    }
 }

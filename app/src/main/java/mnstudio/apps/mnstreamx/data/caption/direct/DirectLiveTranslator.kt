@@ -3,6 +3,8 @@ package mnstudio.apps.mnstreamx.data.caption.direct
 import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
+import android.os.Build
+import android.os.PowerManager
 import mnstudio.apps.mnstreamx.BuildConfig
 import mnstudio.apps.mnstreamx.data.caption.root.SerialSharedQualification
 import kotlinx.coroutines.CancellationException
@@ -25,6 +27,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class DirectLiveTranslator(context: Context, private val fallback: CaptionTranslator) : CaptionTranslator, ProgressiveCaptionTranslator {
     private val folder = context.noBackupFilesDir.resolve("direct-lab/phase5-model")
     private val sharedRoot = context.noBackupFilesDir.resolve("root-caption-lab")
+    private val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val nativeThreads = DirectNativeThreadController()
+    private var twoQualified = false
+    private var t1Groups = 0L
+    private var t2Groups = 0L
+    private val threadCompleted = LongArray(2)
+    private val threadMillis = LongArray(2)
+    private var threadReason = DirectNativeThreadController.Reason.UNQUALIFIED
     private var sharedChecked = false
     private var sharedFolder: File? = null
     private var sharedGroups = 0L
@@ -81,6 +91,18 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { sharedReason = "UNQUALIFIED"; null }
             active()
+            if (sharedFolder != null) {
+                twoQualified = try {
+                    SerialSharedQualification.qualifyTwo(sharedRoot, BuildConfig.VERSION_CODE.toLong(), ::active)
+                } catch (error: CancellationException) { throw error }
+                catch (_: Exception) { false }
+            }
+            active()
+            threadReason = when {
+                sharedFolder == null -> DirectNativeThreadController.Reason.ORIGINAL
+                twoQualified -> DirectNativeThreadController.Reason.WARMUP
+                else -> DirectNativeThreadController.Reason.UNQUALIFIED
+            }
             sharedChecked = true
             sharedVerifyMs = SystemClock.elapsedRealtime() - begin
         }
@@ -91,6 +113,10 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
     }
 
     private fun recordSharedTotals() {
+        CaptionDiagnosticJournal.record("DIRECT_THREADS_TOTAL", 0,
+            "qualified=$twoQualified,t1=${t1Groups.coerceAtMost(999999999)},t2=${t2Groups.coerceAtMost(999999999)},reason=${threadReason.name}")
+        CaptionDiagnosticJournal.record("DIRECT_THREAD_TIMING_TOTAL", 0,
+            "t1_ok=${threadCompleted[0]},t1_ms=${threadMillis[0]},t2_ok=${threadCompleted[1]},t2_ms=${threadMillis[1]}")
         CaptionDiagnosticJournal.record("DIRECT_SHARED_TOTAL", 0,
             "mode=${if (sharedFolder != null) "SHARED" else "ORIGINAL"},shared=${sharedGroups.coerceAtMost(999999999)},original=${originalGroups.coerceAtMost(999999999)},fallback=${sharedFallbacks.coerceAtMost(999999999)},verify_ms=${sharedVerifyMs.coerceIn(0, 999999999999L)}")
     }
@@ -217,8 +243,18 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
                     }
                 }, onReuse = { workProfile.measure(DirectWorkProfile.Scope.MT_VOCAB_REUSE) { checkCall() } })
             }
+            val thermal = if (Build.VERSION.SDK_INT >= 29) runCatching { power?.currentThermalStatus }.getOrNull() else null
+            checkCall()
+            val resource = memory()
+            checkCall()
+            val decision = nativeThreads.select(sharedFolder != null, twoQualified,
+                Runtime.getRuntime().availableProcessors(), thermal, resource.availableBytes,
+                resource.thresholdBytes, resource.rssKiB, resource.low)
+            threadReason = decision.reason
+            var engineThreads = decision.threads
             fun newEngine(): DirectLabEngine = workProfile.measure(DirectWorkProfile.Scope.MT_ENGINE_SETUP) {
-                DirectLabEngine(folder, null, vocabulary, workProfile, sharedFolder ?: folder, checkpoint = ::checkpoint)
+                DirectLabEngine(folder, null, vocabulary, workProfile, sharedFolder ?: folder,
+                    intraOpThreads = engineThreads, checkpoint = ::checkpoint)
             }
             var engine: DirectLabEngine? = newEngine()
             try {
@@ -238,16 +274,27 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
                     val begin = SystemClock.elapsedRealtime()
                     fun translate(input: List<String>, map: (Int) -> Int) {
                         if (sharedFolder != null) sharedGroups++ else originalGroups++
+                        if (engineThreads == 2) t2Groups++ else t1Groups++
+                        val began = SystemClock.elapsedRealtime()
                         checkNotNull(engine).translate(input, onRejected = { index, reason ->
                             CaptionDiagnosticJournal.record("DIRECT_REJECT", 0, "reason=$reason")
                             accept(map(index), "")
                         }) { index, value, _ -> accept(map(index), value) }
+                        // Count only completed translate() calls here; attempts (including
+                        // failures) are recorded separately. Excludes tokenizer setup.
+                        val slot = engineThreads - 1
+                        threadCompleted[slot] = (threadCompleted[slot] + 1).coerceAtMost(999999999L)
+                        threadMillis[slot] = (threadMillis[slot] +
+                            (SystemClock.elapsedRealtime() - began).coerceIn(0L, 600000L)).coerceAtMost(999999999999L)
                     }
                     try { translate(batch) { it } }
                     catch (error: DirectSharedGraphFailure) {
                         if (sharedFolder == null) throw error
                         // Disable shared for this translator even if cleanup or budget vetoes retry.
                         sharedFolder = null
+                        engineThreads = 1
+                        nativeThreads.backoff()
+                        threadReason = DirectNativeThreadController.Reason.ORIGINAL
                         sharedFallbacks++
                         sharedReason = "NATIVE_FAILURE"
                         CaptionDiagnosticJournal.record("DIRECT_SHARED_ROUTE", 0, "reason=$sharedReason")
@@ -280,7 +327,11 @@ internal class DirectLiveTranslator(context: Context, private val fallback: Capt
             } finally { engine?.close() }
             checkpoint("finished", 0)
             check(results.complete) { "Incomplete direct utterance" }
+        } catch (error: CaptionDeadlineException) {
+            nativeThreads.backoff()
+            throw error
         } catch (error: CaptionMemoryException) {
+            nativeThreads.backoff()
             vocabularyCache.clear()
             throw error
         } finally {

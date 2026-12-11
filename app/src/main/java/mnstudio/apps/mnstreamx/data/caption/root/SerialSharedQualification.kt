@@ -14,6 +14,38 @@ internal object SerialSharedQualification {
                 it.optString("revision") == DirectLabPolicy.REVISION && it.optBoolean("fresh_process"))
         }
     }
+    private fun evidence(row: JSONObject, count: Int) = SerialSharedPolicy.Evidence(
+        row.optString("mode"), row.optLong("build_code"), row.optString("revision"),
+        row.optString("status") == "completed", row.optBoolean("fresh_process"),
+        row.optString("graph_policy"), row.optString("parity_with_serial") == "passed",
+        row.optInt("mt_intra_op_threads"), row.optInt("mt_inter_op_threads"),
+        row.optLong("peak_sampled_rss_kib"), row.optLong("process_hwm_kib"), count,
+        row.optString("shared_manifest_sha256"), row.optLong("translation_ms"))
+
+    /** Called only after validate succeeded under the same model-tree lock. */
+    fun qualifyTwo(root: File, build: Long, checkActive: () -> Unit = {}): Boolean {
+        checkActive()
+        val original = report(root, "serial-control")
+        val t1 = report(root, SerialSharedPolicy.MODE)
+        val t2 = report(root, "${SerialSharedPolicy.MODE}-2t")
+        val a = t1.getJSONArray("samples"); val b = t2.getJSONArray("samples")
+        if (a.length() != SerialSharedPolicy.SAMPLE_COUNT || b.length() != a.length()) return false
+        for (i in 0 until a.length()) {
+            val x = a.getJSONObject(i); val y = b.getJSONObject(i)
+            if (x.getString("polish") != y.getString("polish") ||
+                x.getString("arabic").isBlank() || x.getString("arabic") != y.getString("arabic")) return false
+        }
+        val digest = RootWeightStore.hash(root.resolve("shared-v1/resident-manifest.json"), checkActive)
+        checkActive()
+        return original.optLong("build_code") == build &&
+            t2.optString("thread_policy") == "serial-shared-lab-v1" &&
+            t2.optLong("shared_bytes") == t1.optLong("shared_bytes") &&
+            t2.optLong("shared_t1_translation_ms") == t1.optLong("translation_ms") &&
+            t2.optLong("shared_t1_peak_rss_kib") == t1.optLong("peak_sampled_rss_kib") &&
+            SerialSharedPolicy.qualifiesT2(evidence(t2, b.length()), evidence(t1, a.length()),
+                build, DirectLabPolicy.REVISION, digest, original.optLong("translation_ms"))
+    }
+
     fun validate(root: File, build: Long, checkActive: () -> Unit = {}): File {
         val shared = report(root, SerialSharedPolicy.MODE)
         val original = report(root, "serial-control")

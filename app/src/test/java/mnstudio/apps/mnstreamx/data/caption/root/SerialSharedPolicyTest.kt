@@ -61,4 +61,18 @@ class SerialSharedPolicyTest {
         val cause = IllegalStateException().apply { addSuppressed(Exception()) }
         assertFalse(DirectSharedRetry.allowed(DirectSharedGraphFailure(cause)))
     }
+    @Test fun onlyMatchingFasterTwoThreadEvidenceCanQualifyForTheGuardedTrial() {
+        val t2 = valid.copy(mode = "${SerialSharedPolicy.MODE}-2t", threads = 2,
+            translationMs = 26612, peakRss = 175000, hwm = 176000)
+        fun qualify(e: SerialSharedPolicy.Evidence = t2, baseline: SerialSharedPolicy.Evidence = valid) =
+            SerialSharedPolicy.qualifiesT2(e, baseline, 140000, "revision", hash, 43631)
+        assertTrue(qualify())
+        assertFalse(qualify(t2.copy(translationMs = 36000)))
+        assertFalse(qualify(t2.copy(build = 139501)))
+        assertFalse(qualify(t2.copy(storeDigest = "b".repeat(64))))
+        assertFalse(qualify(t2.copy(parity = false)))
+        assertFalse(qualify(t2.copy(threads = 3, mode = "${SerialSharedPolicy.MODE}-3t")))
+        assertFalse(qualify(t2.copy(hwm = 200000)))
+        assertFalse(qualify(baseline = valid.copy(completed = false)))
+    }
 }
