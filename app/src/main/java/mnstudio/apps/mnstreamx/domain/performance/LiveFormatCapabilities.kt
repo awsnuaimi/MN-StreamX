@@ -65,29 +65,70 @@ internal fun digest(value: String): String {
     } }
 }
 
-/** Process-local, account-bound proof. Refresh revokes old proof before any network work;
- * an older in-flight import cannot publish after a newer import begins. No persistence of permission. */
+/** Process-local, account-bound proof. An explicit import supersedes an older probe.
+ * No permission, credential or account identity is persisted. One automatic account probe globally. */
 internal class LiveCapabilityRegistry(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
-    private data class Entry(val token: Long, val at: Long, val capabilities: LiveFormatCapabilities)
+    private data class Entry(val token: Long, val at: Long, val capabilities: LiveFormatCapabilities,
+        val pending: Boolean = false, val blocked: Boolean = false)
     private val entries = LinkedHashMap<String, Entry>()
     private var sequence = 0L
-    @Synchronized fun begin(route: XtreamLiveRoute): Long {
+    private var activeProbe: Long? = null
+
+    @Synchronized fun begin(route: XtreamLiveRoute): Long = start(route)
+
+    private fun start(route: XtreamLiveRoute): Long {
         val token = ++sequence
         entries.remove(route.accountKey)
-        entries[route.accountKey] = Entry(token, nowMs(), LiveFormatCapabilities.UNKNOWN)
+        entries[route.accountKey] = Entry(token, nowMs(), LiveFormatCapabilities.UNKNOWN, pending = true)
         while (entries.size > 16) entries.remove(entries.keys.first())
         return token
     }
+
     @Synchronized fun confirm(route: XtreamLiveRoute, token: Long, capabilities: LiveFormatCapabilities) {
-        if (entries[route.accountKey]?.token == token) {
+        val entry = entries[route.accountKey]
+        if (entry?.token == token && entry.pending) {
             entries[route.accountKey] = Entry(token, nowMs(), capabilities)
         }
     }
+
+    @Synchronized fun abandon(route: XtreamLiveRoute, token: Long, blocked: Boolean = false) {
+        val entry = entries[route.accountKey]
+        if (entry?.token == token && entry.pending) {
+            entries[route.accountKey] = Entry(token, nowMs(), LiveFormatCapabilities.UNKNOWN, blocked = blocked)
+        }
+    }
+
     @Synchronized fun lookup(route: XtreamLiveRoute): LiveFormatCapabilities {
         val entry = entries[route.accountKey] ?: return LiveFormatCapabilities.UNKNOWN
-        return if (nowMs() - entry.at in 0..TTL_MS) entry.capabilities else LiveFormatCapabilities.UNKNOWN
+        return if (!entry.pending && nowMs() - entry.at in 0..TTL_MS) entry.capabilities
+            else LiveFormatCapabilities.UNKNOWN
     }
-    companion object { const val TTL_MS = 24 * 60 * 60 * 1_000L }
+
+    @Synchronized fun probeDue(route: XtreamLiveRoute): Boolean {
+        if (activeProbe != null) return false
+        val entry = entries[route.accountKey] ?: return true
+        if (entry.pending || entry.blocked) return false
+        val age = nowMs() - entry.at
+        return age < 0 || if (entry.capabilities == LiveFormatCapabilities.UNKNOWN) age >= UNKNOWN_RETRY_MS
+            else age > TTL_MS
+    }
+
+    @Synchronized fun beginProbe(route: XtreamLiveRoute): Long? {
+        if (!probeDue(route)) return null
+        return start(route).also { activeProbe = it }
+    }
+
+    /** Finally always releases the global lease, but cannot overwrite a newer import. */
+    @Synchronized fun endProbe(route: XtreamLiveRoute, token: Long, blocked: Boolean = false) {
+        if (activeProbe != token) return
+        abandon(route, token, blocked)
+        activeProbe = null
+    }
+
+    companion object {
+        const val TTL_MS = 24 * 60 * 60 * 1_000L
+        const val UNKNOWN_RETRY_MS = 5 * 60 * 1_000L
+    }
 }
 
 internal object XtreamLiveCapabilities {

@@ -22,7 +22,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mnstudio.apps.mnstreamx.ui.component.channel.FavoriteFeedback
 import mnstudio.apps.mnstreamx.ui.component.common.AppButton
 import mnstudio.apps.mnstreamx.viewmodel.HomeViewModel
-import mnstudio.apps.mnstreamx.util.LoadTimings
 import mnstudio.apps.mnstreamx.viewmodel.HomeAppearanceViewModel
 import mnstudio.apps.mnstreamx.viewmodel.HomeQuickAccessViewModel
 import mnstudio.apps.mnstreamx.domain.model.HomeDashboardSelection
@@ -53,7 +52,6 @@ fun HomeScreen(
     onOpenLiveHandled: () -> Unit = {}
 ) {
     HomeSessionLifecycle(viewModel)
-    val activityTiming = remember { LoadTimings.activityTicket() }
     val parental = LocalParentalSession.current
     val liveLocked = !parental.state.allows(ParentalSection.LIVE)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -65,6 +63,7 @@ fun HomeScreen(
     }
     val savedAppearance by appearanceViewModel.appearance.collectAsStateWithLifecycle()
     val appearance = savedAppearance
+    HomeEntryTiming(appearance != null && !state.isLoading)
     if (appearance == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
@@ -77,7 +76,6 @@ fun HomeScreen(
     LaunchedEffect(state.isLoading, state.channels.isNotEmpty(), state.browseScope) {
         if (!state.isLoading && state.channels.isNotEmpty()) {
             withFrameNanos { }; withFrameNanos { }
-            LoadTimings.homeDrawn(activityTiming)
             onStartupReady(state.browseScope)
             viewModel.onHomeReady()
         }

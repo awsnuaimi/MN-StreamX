@@ -45,4 +45,30 @@ class PerformanceSpansTest {
         val recorder = PerformanceRecorder();val spans = PerformanceSpans(recorder)
         assertNull(spans.currentTicket());assertFalse(spans.finish(null));assertFalse(spans.finish(12));assertTrue(recorder.snapshot().isEmpty())
     }
+    @Test fun userWaitIsNotPartOfHomeEntryMeasurement() {
+        var now = 0L; val recorder = PerformanceRecorder { now }
+        val activity = PerformanceSpans(recorder); val home = PerformanceSpans(recorder)
+        val a = activity.start(PerformanceStage.ACTIVITY_TO_HOME_WALL)
+        now = 545_000_000L
+        assertTrue(activity.activityGate(a, PerformanceStage.ACTIVITY_NAV_HOST_READY))
+        now = 290_000_000_000L
+        val h = home.start(PerformanceStage.HOME_ENTRY_READY)
+        now += 1_500_000_000L
+        assertTrue(home.finish(h)); assertTrue(activity.finish(a))
+        val rows = recorder.snapshot().associateBy { it.stage }
+        assertEquals(291500L, rows.getValue(PerformanceStage.ACTIVITY_TO_HOME_WALL).lastMs)
+        assertEquals(1500L, rows.getValue(PerformanceStage.HOME_ENTRY_READY).lastMs)
+        assertFalse(rows.containsKey(PerformanceStage.ACTIVITY_HOME))
+    }
+    @Test fun cancelledForegroundHomeDoesNotIncludeTimeSpentOnAnotherScreen() {
+        var now = 0L; val recorder = PerformanceRecorder { now }; val home = PerformanceSpans(recorder)
+        val first = home.start(PerformanceStage.HOME_ENTRY_READY)
+        now = 250_000_000L; home.finish(first, PerformanceOutcome.CANCELLED)
+        now = 290_000_000_000L
+        val next = home.start(PerformanceStage.HOME_ENTRY_READY)
+        now += 800_000_000L; home.finish(next)
+        val result = recorder.snapshot().single()
+        assertEquals(1, result.complete); assertEquals(1, result.cancelled)
+        assertEquals(800L, result.p50Ms)
+    }
 }

@@ -53,7 +53,7 @@ internal class PerformanceSpans(private val recorder: PerformanceRecorder) {
     /** A successful composition checkpoint on the same activity clock, at most once per ticket. */
     @Synchronized fun activityGate(ticket: Long?, gate: PerformanceStage): Boolean {
         require(gate == PerformanceStage.ACTIVITY_RESET_GATE_READY || gate == PerformanceStage.ACTIVITY_NAV_HOST_READY)
-        val value = pending?.takeIf { it.ticket == ticket && it.stage == PerformanceStage.ACTIVITY_HOME } ?: return false
+        val value = pending?.takeIf { it.ticket == ticket && it.stage in setOf(PerformanceStage.ACTIVITY_HOME, PerformanceStage.ACTIVITY_TO_HOME_WALL) } ?: return false
         if (!value.gates.add(gate)) return false
         recorder.recordSince(gate, value.start)
         return true

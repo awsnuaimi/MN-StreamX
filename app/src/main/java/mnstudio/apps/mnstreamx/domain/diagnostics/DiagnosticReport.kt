@@ -23,7 +23,7 @@ object DiagnosticReport {
             appendLine(text.device())
             DiagnosticSummary.rows(snapshot,text).forEach { (name,value) -> appendLine("$name: $value") }
             appendLine("${text.current()}: ${source.name}");appendLine()
-            appendLine("LIVE_STABILITY_SCHEMA | S7 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
+            appendLine("LIVE_STABILITY_SCHEMA | S8 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
             appendLine(text.text("S5.2: الارتباط الزمني ليس سبباً مثبتاً؛ الاستعادة المبكرة لا تغير قيم المخزن أو حدود التحميل.",
                 "S5.2: temporal correlation is not proof of cause; early recovery does not change buffer values or loading limits.",
                 "S5.2: Zeitlicher Zusammenhang ist kein Ursachennachweis; frühe Wiederherstellung ändert weder Pufferwerte noch Ladegrenzen."))

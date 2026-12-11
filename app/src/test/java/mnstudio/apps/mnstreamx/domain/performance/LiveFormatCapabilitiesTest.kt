@@ -46,4 +46,47 @@ class LiveFormatCapabilitiesTest {
         registry.confirm(a, newer, LiveFormatCapabilities.TS_ONLY)
         assertEquals(LiveFormatCapabilities.TS_ONLY, registry.lookup(a))
     }
+    @Test fun unknownProbeIsSingleFlightAndCooldownIsAccountBound() {
+        var now = 0L; val registry = LiveCapabilityRegistry { now }; val a = route(); val b = route(password = "other")
+        val token = requireNotNull(registry.beginProbe(a))
+        repeat(100) { assertNull(registry.beginProbe(route(stream = (it + 1).toString()))) }
+        assertNull(registry.beginProbe(b))
+        registry.endProbe(a, token)
+        assertFalse(registry.probeDue(a)); assertTrue(registry.probeDue(b))
+        now += LiveCapabilityRegistry.UNKNOWN_RETRY_MS
+        assertTrue(registry.probeDue(a))
+    }
+    @Test fun importSupersedesAnOlderProbeAndOwnsItsProof() {
+        val registry = LiveCapabilityRegistry { 0L }; val a = route()
+        val probe = requireNotNull(registry.beginProbe(a))
+        val imported = registry.begin(a)
+        registry.confirm(a, probe, LiveFormatCapabilities.BOTH)
+        registry.endProbe(a, probe)
+        assertFalse(registry.probeDue(a))
+        registry.confirm(a, imported, LiveFormatCapabilities.TS_ONLY)
+        assertEquals(LiveFormatCapabilities.TS_ONLY, registry.lookup(a))
+        assertFalse(registry.probeDue(a))
+    }
+    @Test fun failedImportReleasesPendingStateWithoutGrantingPermission() {
+        var now = 0L; val registry = LiveCapabilityRegistry { now }; val a = route()
+        val token = registry.begin(a)
+        registry.abandon(a, token)
+        registry.confirm(a, token, LiveFormatCapabilities.BOTH)
+        assertEquals(LiveFormatCapabilities.UNKNOWN, registry.lookup(a))
+        now += LiveCapabilityRegistry.UNKNOWN_RETRY_MS
+        assertNotNull(registry.beginProbe(a))
+    }
+    @Test fun successfulProbeExpiresAndBlockedProbeRequiresExplicitImport() {
+        var now = 0L; val registry = LiveCapabilityRegistry { now }; val a = route()
+        val first = requireNotNull(registry.beginProbe(a))
+        registry.confirm(a, first, LiveFormatCapabilities.BOTH); registry.endProbe(a, first)
+        assertEquals(LiveFormatCapabilities.BOTH, registry.lookup(a))
+        now += LiveCapabilityRegistry.TTL_MS + 1
+        assertEquals(LiveFormatCapabilities.UNKNOWN, registry.lookup(a))
+        val second = requireNotNull(registry.beginProbe(a)); registry.endProbe(a, second, blocked = true)
+        now += LiveCapabilityRegistry.TTL_MS * 2
+        assertFalse(registry.probeDue(a))
+        registry.confirm(a, registry.begin(a), LiveFormatCapabilities.TS_ONLY)
+        assertEquals(LiveFormatCapabilities.TS_ONLY, registry.lookup(a))
+    }
 }

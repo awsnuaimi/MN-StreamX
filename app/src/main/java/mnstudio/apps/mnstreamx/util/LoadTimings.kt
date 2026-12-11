@@ -17,7 +17,7 @@ internal object LoadTimings {
         return Stage.entries.mapNotNull { stage -> values[stage.metric]?.let { stage to it.lastMs } }.toMap()
     }
 
-    fun beginActivity() = activity.start(PerformanceStage.ACTIVITY_HOME)
+    fun beginActivity() = activity.start(PerformanceStage.ACTIVITY_TO_HOME_WALL)
     fun activityTicket() = activity.currentTicket()
     fun resetGateReady(ticket: Long?) { activity.activityGate(ticket, PerformanceStage.ACTIVITY_RESET_GATE_READY) }
     fun navigationHostReady(ticket: Long?) { activity.activityGate(ticket, PerformanceStage.ACTIVITY_NAV_HOST_READY) }

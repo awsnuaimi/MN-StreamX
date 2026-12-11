@@ -217,7 +217,7 @@ class LiveStreamTelemetryTest {
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())
                 assertTrue(report.contains("LIVE_FORMAT_HISTORY |"))
-                assertTrue("$lang: S7 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S7 | format_audit=true | storage_scan=true"))
+                assertTrue("$lang: S8 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S8 | format_audit=true | storage_scan=true"))
                 assertEquals(8, Regex("LIVE_BUFFER_INTEGRITY_GUARD [|]").findAll(report).count())
                 assertTrue(report.contains("APP_STORAGE_BREAKDOWN |"))
                 assertTrue(report.contains("APP_STORAGE_DETAILS |"))

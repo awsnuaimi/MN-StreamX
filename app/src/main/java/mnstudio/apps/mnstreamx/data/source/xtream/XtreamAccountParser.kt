@@ -6,6 +6,9 @@ import mnstudio.apps.mnstreamx.domain.performance.LiveFormatCapabilities
 import java.io.Reader
 import java.util.Locale
 
+/** Type-only cause, never carries account data. */
+internal class XtreamAccountRejected : Exception("Xtream account rejected")
+
 internal object XtreamAccountParser {
     data class Output(val extension: String, val capabilities: LiveFormatCapabilities)
 
@@ -18,12 +21,12 @@ internal object XtreamAccountParser {
         val status = info.get("status")?.takeIf { it.isJsonPrimitive }?.asString
             ?.trim()?.lowercase(Locale.ROOT)
         when (status) {
-            "expired" -> throw PlaylistLoadException("اشتراك Xtream منتهي الصلاحية.")
-            "banned", "disabled" -> throw PlaylistLoadException("حساب Xtream موقوف أو معطّل لدى المزوّد.")
+            "expired" -> throw PlaylistLoadException("اشتراك Xtream منتهي الصلاحية.", XtreamAccountRejected())
+            "banned", "disabled" -> throw PlaylistLoadException("حساب Xtream موقوف أو معطّل لدى المزوّد.", XtreamAccountRejected())
         }
         val auth = info.get("auth")?.takeIf { it.isJsonPrimitive }?.asString
         if (auth !in setOf("1", "true") || status != "active") {
-            throw PlaylistLoadException("بيانات الدخول إلى Xtream غير صحيحة، أو الحساب غير نشط.")
+            throw PlaylistLoadException("بيانات الدخول إلى Xtream غير صحيحة، أو الحساب غير نشط.", XtreamAccountRejected())
         }
         val formats = info.get("allowed_output_formats")?.takeIf { it.isJsonArray }?.asJsonArray
             ?.mapNotNull { it.takeIf { value -> value.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT) }

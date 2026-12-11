@@ -46,6 +46,8 @@ import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveCapabilities
 import mnstudio.apps.mnstreamx.domain.performance.XtreamLiveRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import mnstudio.apps.mnstreamx.data.source.xtream.XtreamCapabilityProbe
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -103,6 +105,16 @@ internal class PlayerPlaybackSession(
     private var listener: Player.Listener? = null
     private var permissionListener: Player.Listener? = null
     private var networkJob: Job? = null
+    private var capabilityJob: Job? = null
+
+    private fun refreshCapabilitiesAfterOutput() {
+        val route = formatRoute ?: return
+        if (stabilityConnection != StabilityConnection.VALIDATED || capabilityJob?.isActive == true ||
+            !XtreamLiveCapabilities.registry.probeDue(route)) return
+        capabilityJob = scope.launch(Dispatchers.IO) { XtreamCapabilityProbe.shared.refresh(route) }
+    }
+
+    private fun cancelCapabilityCheck() { capabilityJob?.cancel(); capabilityJob = null }
     private var progressJob: Job? = null
     private var savedPosition = 0L
     private var wasLive = true
@@ -165,7 +177,9 @@ internal class PlayerPlaybackSession(
         health?.finish(); health = null
         channel = selected; retryToken = retry
         playbackPreferences = controller.stabilityPreferences()
-        formatRoute = XtreamLiveRoute.parse(selected.streamUrl, selected.id)
+        val nextRoute = XtreamLiveRoute.parse(selected.streamUrl, selected.id)
+        if (formatRoute?.accountKey != nextRoute?.accountKey) cancelCapabilityCheck()
+        formatRoute = nextRoute
         formatRun = null; lastAttemptFormat = null; auditLastStarted = null
         bufferSelection = Any()
         savedPosition = 0L; wasLive = true; shouldPlay = true
@@ -173,6 +187,7 @@ internal class PlayerPlaybackSession(
     }
 
     fun cancelRecovery() {
+        cancelCapabilityCheck()
         formatAudit.cancel()
         resetFormatForPermission()
         health?.playbackSuspended()
@@ -230,6 +245,7 @@ internal class PlayerPlaybackSession(
                     is PlaybackConnection.Online -> if (value.validated) StabilityConnection.VALIDATED else StabilityConnection.UNVALIDATED
                 }
                 if (previousConnection != stabilityConnection || previousHandle != handle) {
+                    cancelCapabilityCheck()
                     resetFormatForNetwork()
                 }
                 health?.stabilityConnectionChanged(stabilityConnection)
@@ -392,6 +408,7 @@ internal class PlayerPlaybackSession(
                 val outputAdvanced = if (videoSelected) videoAdvanced else tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
                 if (position > previousPosition && outputAdvanced) {
                     measurement.observeOutput(true)
+                    refreshCapabilitiesAfterOutput()
                     recovery.playbackAdvanced()
                     formatAudit.progress()
                     if (format.progress(SystemClock.elapsedRealtime(),
@@ -557,6 +574,7 @@ internal class PlayerPlaybackSession(
             mnstudio.apps.mnstreamx.player.LiveRuntimeFaultRecorder.record(error, current)
         }
         val decision = LiveRecoveryErrors.classify(error, hasPlayedOrRetried = recovery.hasPlayedOrRetried)
+        if (decision.httpStatus in setOf(401, 403, 429)) cancelCapabilityCheck()
         val errorOrigin = if (origin == LivePlaybackErrorOrigin.PLAYER &&
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
         ) LivePlaybackErrorOrigin.NETWORK_TIMEOUT else origin
@@ -629,6 +647,7 @@ internal class PlayerPlaybackSession(
         health?.finish(); health = null
         started = false; generation++
         networkJob?.cancel(); networkJob = null
+        cancelCapabilityCheck()
         stabilityConnection = StabilityConnection.UNKNOWN
         stabilityNetworkHandle = null
         recovery.suspendForBackground()
