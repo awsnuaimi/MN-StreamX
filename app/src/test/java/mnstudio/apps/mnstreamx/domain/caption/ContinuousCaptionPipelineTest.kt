@@ -107,4 +107,28 @@ class ContinuousCaptionPipelineTest {
         pipeline.start(input, CaptionSettings()); runCurrent()
         assertTrue(prepared); assertEquals(CaptionStatus.LOW_STORAGE, pipeline.uiState.value.progress.status)
     }
+    @Test fun serialOnlyHandoffCannotReenterAnArmedResidentTrial() = runTest {
+        var prepared = false
+        val handoff = object : CaptionAudioInput, ResidentValidationHandoff {
+            override val positionUs = 0L
+            override val allowResidentTrial = false
+            override fun open(): CaptionFeed = error("not reached")
+            override fun requestSerialAfterValidation() = error("must not reenter validation")
+        }
+        val models = object : CaptionModels {
+            override suspend fun prepare(progress: (Int) -> Unit): File {
+                prepared = true; throw CaptionStorageException(0, 100)
+            }
+        }
+        val runner = object : ContinuousCaptionRunner {
+            override fun enabled(settings: CaptionSettings): Boolean = error("must bypass armed gate")
+            override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) = error("must not run")
+        }
+        val pipeline = CaptionPipeline(backgroundScope, StandardTestDispatcher(testScheduler), models,
+            SpeechEngineFactory { error("unused") }, CaptionTranslatorFactory { error("unused") }, CaptionDevice { true },
+            continuousRunner = runner)
+        pipeline.start(handoff, CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK))
+        runCurrent()
+        assertTrue(prepared); assertEquals(CaptionStatus.LOW_STORAGE, pipeline.uiState.value.progress.status)
+    }
 }

@@ -93,7 +93,7 @@ class CaptionPipeline(private val scope: CoroutineScope, private val worker: Cor
                 withContext(worker) { inferenceLock.withLock {
                     if (!device.supported()) { status(CaptionStatus.UNAVAILABLE); return@withLock }
                     val continuous = continuousRunner
-                    if (continuous?.enabled(settings) == true) {
+                    if ((input as? ResidentValidationHandoff)?.allowResidentTrial != false && continuous?.enabled(settings) == true) {
                         continuous.run(input) { next -> if (generation == token) state.value = next }
                         return@withLock
                     }

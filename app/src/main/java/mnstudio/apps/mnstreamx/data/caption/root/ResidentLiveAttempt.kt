@@ -23,11 +23,11 @@ import java.util.Locale
  * A diagnostic write failure must never change playback or inference outcomes. */
 internal class ResidentLiveAttempt(private val file: File,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
-    wall: () -> Long = System::currentTimeMillis, buildCode: Long = 0) {
+    wall: () -> Long = System::currentTimeMillis, buildCode: Long = 0, liveValidation: Boolean = false) {
     private val started = now()
     private var lastSave: Long? = null
     private var value = ResidentTrialSnapshot(ResidentTrialPhase.STARTING, ResidentTrialStage.CONTROLS, wall(),
-        buildCode = buildCode.coerceIn(0, MAX_NUMBER))
+        buildCode = buildCode.coerceIn(0, MAX_NUMBER), liveValidation = liveValidation)
     @Synchronized fun begin() = save(true)
     @Synchronized fun consumed() { value = value.copy(consumed = true); save(true) }
     @Synchronized fun stage(stage: ResidentTrialStage) { value = value.copy(stage = stage); save(true) }
@@ -72,8 +72,10 @@ internal class ResidentLiveAttempt(private val file: File,
             val parent = checkNotNull(file.parentFile)
             check(parent.isDirectory || parent.mkdirs())
             val json = JsonObject().apply {
-                addProperty("schema", 3); addProperty("revision", DirectLabPolicy.REVISION)
-                add("record", Gson().toJsonTree(value))
+                addProperty("schema", if (value.liveValidation) 4 else 3); addProperty("revision", DirectLabPolicy.REVISION)
+                val row = Gson().toJsonTree(value).asJsonObject
+                if (!value.liveValidation) row.remove("liveValidation")
+                add("record", row)
             }
             pending.outputStream().use { output ->
                 output.write(json.toString().toByteArray(Charsets.UTF_8)); output.fd.sync()
@@ -91,14 +93,14 @@ internal class ResidentLiveAttempt(private val file: File,
             require(file.length() in 1..8192)
             val root = file.reader().use { JsonParser.parseReader(it).asJsonObject }
             val schema = root["schema"].asJsonPrimitive
-            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2", "3") &&
+            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2", "3", "4") &&
                 root["revision"].asString == DirectLabPolicy.REVISION)
             val row = root["record"].asJsonObject
             val v2 = schema.asInt >= 2; val v3 = schema.asInt >= 3
             val timing = if (v3) setOf("speechMs", "textMs", "deadlineValue", "deadlineLimit") else emptySet()
             val extraNumbers = (if (v2) setOf("buildCode") else emptySet()) + timing
             val extra = (if (v2) setOf("buildCode", "stopOrigin") else emptySet()) + timing +
-                (if (v3) setOf("deadlineKind") else emptySet())
+                (if (v3) setOf("deadlineKind") else emptySet()) + (if (schema.asInt == 4) setOf("liveValidation") else emptySet())
             require(row.keySet() == numbers + setOf("phase", "stage", "reason", "refusal", "consumed", "pcm", "startedAtMs") + extra)
             for (name in numbers + "startedAtMs" + extraNumbers) {
                 val item = row[name].asJsonPrimitive
@@ -106,6 +108,7 @@ internal class ResidentLiveAttempt(private val file: File,
                 require(item.asLong in 0..if (name == "startedAtMs") 4_102_444_800_000L else MAX_NUMBER)
             }
             require(row["consumed"].asJsonPrimitive.isBoolean && row["pcm"].asJsonPrimitive.isBoolean)
+            if (schema.asInt == 4) require(row["liveValidation"].asJsonPrimitive.isBoolean && row["liveValidation"].asBoolean)
             ResidentTrialSnapshot(
                 phase = ResidentTrialPhase.valueOf(row["phase"].asString),
                 stage = ResidentTrialStage.valueOf(row["stage"].asString), startedAtMs = row["startedAtMs"].asLong,
@@ -122,7 +125,8 @@ internal class ResidentLiveAttempt(private val file: File,
                 speechMs = if (v3) row["speechMs"].asLong else 0, textMs = if (v3) row["textMs"].asLong else 0,
                 deadlineKind = if (v3) CaptionDeadlineKind.valueOf(row["deadlineKind"].asString) else CaptionDeadlineKind.NONE,
                 deadlineValue = if (v3) row["deadlineValue"].asLong else 0,
-                deadlineLimit = if (v3) row["deadlineLimit"].asLong else 0)
+                deadlineLimit = if (v3) row["deadlineLimit"].asLong else 0,
+                liveValidation = schema.asInt == 4)
         }.getOrNull()
     }
 }

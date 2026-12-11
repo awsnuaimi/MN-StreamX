@@ -153,6 +153,24 @@ class RootCaptionLabActivity : Activity() {
             }
             choices += button; column.addView(button)
         }
+        column.addView(TextView(this).apply {
+            text = "Test 26: Live-Audiotest (Polnisch → Arabisch), einmalig, zwei MT-Threads, maximal 5 Minuten nach dem Laden. Keine Aufnahme. Zuerst Tests 2, 8, 21, 23 und 25 mit dieser App-Version abschließen. Diese Seite schließen, einen polnischen Live-Sender öffnen und die generierten arabischen Untertitel starten. RSS 384 MiB, PSS 352 MiB; bei kontrolliertem Ende neuer serieller Untertitelstart, sofern Ressourcen ausreichen. Aktivierung verfällt nach 10 Minuten. Normalen Fehlerdiagnosebericht teilen."
+        })
+        val validationButton = Button(this).apply {
+            text = "26. Live-Audiotest · 5 Minuten · 2 MT-Threads aktivieren"
+            setOnClickListener {
+                if (!busy) {
+                    val gate = ResidentLiveGate(root, BuildConfig.VERSION_CODE.toLong())
+                    try {
+                        gate.enableValidation()
+                        status.append("\nLive-Audiotest aktiviert. Seite schließen und polnische Live-Untertitel auf Arabisch neu starten.")
+                    } catch (e: ResidentActivationException) {
+                        status.append("\nLive-Audiotest nicht aktiviert: ${activationHint(e.reason)}")
+                    } catch (_: Exception) { status.append("\nAktivierung nicht möglich.") }
+                }
+            }
+        }
+        liveChoices += validationButton; column.addView(validationButton)
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
         closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }
@@ -173,6 +191,9 @@ class RootCaptionLabActivity : Activity() {
         ResidentActivationReason.MEMORY -> "Test 5 hat das Speicherbudget überschritten."
         ResidentActivationReason.SHARED_STORE -> "Gemeinsamen Gewichtsspeicher mit Test 1 vorbereiten."
         ResidentActivationReason.IO -> "Aktivierung konnte nicht gespeichert werden."
+        ResidentActivationReason.VALIDATION_CONTROLS -> "Tests 2 und 8 derselben App-Version zuerst erfolgreich abschließen."
+        ResidentActivationReason.VALIDATION_ENDURANCE -> "Tests 21 und 23 derselben App-Version müssen Audio-, Tempo- und Speicherbedingungen erfüllen."
+        ResidentActivationReason.VALIDATION_ABORT -> "Test 25 derselben App-Version muss den kontrollierten Abbruch und die Freigabe bestätigen."
         ResidentActivationReason.NONE -> "Aktivierung erneut prüfen."
     }
     private fun save() {

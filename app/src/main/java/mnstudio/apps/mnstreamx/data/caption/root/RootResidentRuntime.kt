@@ -16,8 +16,8 @@ import kotlin.concurrent.withLock
 /** One shared mapping, one owner per initializer, three persistent sessions; one MT worker. */
 internal class RootResidentRuntime(folder: File, private val checkpoint: (String) -> Unit,
     private val evict: (ByteBuffer, Long, Long) -> Int = SharedWeightsPaging()::evict,
-    intraOpThreads: Int = 1) : AutoCloseable {
-    private val manifest = RootWeightStore.validate(folder)
+    intraOpThreads: Int = 1, verifyCheck: () -> Unit = {}) : AutoCloseable {
+    private val manifest = RootWeightStore.validate(folder, verifyCheck)
     private val lock = ReentrantLock()
     private var mapping: ByteBuffer? = null
     private val weights = mutableListOf<OnnxTensor>()

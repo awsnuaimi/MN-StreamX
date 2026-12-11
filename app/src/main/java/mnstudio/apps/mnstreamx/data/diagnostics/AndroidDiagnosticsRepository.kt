@@ -47,7 +47,7 @@ internal class AndroidDiagnosticsRepository(context: Context) : DiagnosticsRepos
         runtimeFaults = LiveRuntimeFaults.snapshot(),
         residentCaption = ResidentLiveAttempt.read(app.noBackupFilesDir.resolve("root-caption-lab")
             .resolve(ResidentLiveAttempt.FILE_NAME)),
-        residentTrialArmed = ResidentLiveGate(app.noBackupFilesDir.resolve("root-caption-lab"))
+        residentTrialArmed = ResidentLiveGate(app.noBackupFilesDir.resolve("root-caption-lab"), mnstudio.apps.mnstreamx.BuildConfig.VERSION_CODE.toLong())
             .enabled(CaptionSettings(translationBackend = TranslationBackend.OFFLINE_POLISH_VOSK)),
         residentActivation = ResidentActivationRecord.read(app.noBackupFilesDir.resolve("root-caption-lab"))
     )

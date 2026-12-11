@@ -81,7 +81,22 @@ internal class PolishCaptionClient(
             publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
         }
 
-        suspend fun start() = Link(input, target, sequence.incrementAndGet(), publish, crashToken).execute()
+        var serialOnly = false
+        suspend fun start(): CaptionPipelineState {
+            val link = Link(input, target, sequence.incrementAndGet(), publish, crashToken, serialOnly)
+            val result = link.execute()
+            if (!serialOnly && link.validationFallback && !CaptionMemoryPressure.canRecover(result.progress)) {
+                // The old PCM feed is closed by execute(); never reopen it within that Binder session.
+                serialOnly = true
+                currentCoroutineContext().ensureActive()
+                val check = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
+                if (!check.allowed) return CaptionPipelineState(CaptionMemoryPressure.progress(check, CaptionMemoryOrigin.ADMISSION))
+                publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
+                return Link(input, target, sequence.incrementAndGet(), publish, crashToken, true).execute()
+            }
+            if (link.validationFallback) serialOnly = true
+            return result
+        }
         var result = start()
         repeat(MAX_MEMORY_RESTARTS) {
             val progress = result.progress
@@ -169,8 +184,10 @@ internal class PolishCaptionClient(
         private val target: String,
         private val id: Int,
         private val publish: (CaptionPipelineState) -> Unit,
-        private val crashToken: String
+        private val crashToken: String,
+        private val serialOnly: Boolean = false
     ) : ServiceConnection {
+        @Volatile var validationFallback = false; private set
         private val connected = CompletableDeferred<Unit>()
         private val ready = CompletableDeferred<Boolean>()
         private val stopAcknowledged = CompletableDeferred<Unit>()
@@ -204,7 +221,9 @@ internal class PolishCaptionClient(
                         }
                         PolishCaptionWire.DONE -> {
                             serverFinished.set(true)
-                            done.complete(PolishCaptionWire.read(message.data) ?: stopped(CaptionWorkerFailure.INVALID_RESPONSE))
+                            val state = PolishCaptionWire.read(message.data)
+                            validationFallback = !serialOnly && state != null && message.data.getBoolean("residentValidationFallback", false)
+                            done.complete(state ?: stopped(CaptionWorkerFailure.INVALID_RESPONSE))
                         }
                     }
                 } catch (_: RuntimeException) { disconnected(CaptionWorkerFailure.INVALID_RESPONSE) }
@@ -220,7 +239,7 @@ internal class PolishCaptionClient(
                 binder.linkToDeath(death, 0)
                 PolishCaptionWire.resetPerformance()
                 PolishCaptionWire.send(peer, PolishCaptionWire.START, id, local, Bundle().apply {
-                    putString("target", target); putString("crashToken", crashToken)
+                    putString("target", target); putString("crashToken", crashToken); putBoolean("serialOnly", serialOnly)
                 })
                 connected.complete(Unit)
             } catch (_: RemoteException) { disconnected(CaptionWorkerFailure.DISCONNECTED) }

@@ -20,10 +20,19 @@ internal class ResidentActivationException(val reason: ResidentActivationReason)
 internal class ResidentLiveGate(private val root: File, private val buildCode: Long = 0) {
     private val flag get() = root.resolve("resident-live-v1.flag")
     private val token = "resident-live-v1:${DirectLabPolicy.REVISION}"
+    private val validationPrefix = "resident-validation-v1:${DirectLabPolicy.REVISION}:$buildCode:"
+    fun validationArmed(): Boolean = runCatching {
+        require(buildCode > 0 && flag.length() in 1..128)
+        val value = flag.readText(Charsets.US_ASCII)
+        require(value.startsWith(validationPrefix))
+        val at = value.removePrefix(validationPrefix).toLong()
+        LiveAudioValidationPolicy.validArm(at, System.currentTimeMillis())
+    }.getOrDefault(false)
+    fun validationIssue(checkActive: () -> Unit = {}) = LiveAudioValidationEvidence(root, buildCode).issue(checkActive)
     fun enabled(settings: CaptionSettings): Boolean =
         settings.translationBackend == TranslationBackend.OFFLINE_POLISH_VOSK &&
             settings.target == CaptionLanguage.ARABIC && runCatching {
-                flag.length() in 1..128 && flag.readText(Charsets.US_ASCII) == token
+                flag.length() in 1..128 && (flag.readText(Charsets.US_ASCII) == token || validationArmed())
             }.getOrDefault(false)
 
     private fun requireControl(condition: Boolean, reason: ResidentActivationReason) {
@@ -76,8 +85,9 @@ internal class ResidentLiveGate(private val root: File, private val buildCode: L
         ResidentActivationRecord.write(root, ResidentActivationSnapshot(state, reason,
             System.currentTimeMillis().coerceIn(0, 9_999_999_999_999L), buildCode.coerceIn(0, 9_999_999_999_999L)))
 
-    fun enable() {
-        val refusal = issue()
+    fun enable() = arm(issue(), token)
+    fun enableValidation() = arm(validationIssue(), validationPrefix + System.currentTimeMillis())
+    private fun arm(refusal: ResidentActivationReason, activationToken: String) {
         if (refusal != ResidentActivationReason.NONE) {
             // A refused request must not leave an earlier one-shot activation armed.
             check(!flag.exists() || flag.delete()) { "cannot-disable-live-trial" }
@@ -87,7 +97,7 @@ internal class ResidentLiveGate(private val root: File, private val buildCode: L
         val pending = root.resolve("resident-live-v1.incoming")
         try {
             check(root.isDirectory || root.mkdirs())
-            pending.outputStream().use { output -> output.write(token.toByteArray(Charsets.US_ASCII)); output.fd.sync() }
+            pending.outputStream().use { output -> output.write(activationToken.toByteArray(Charsets.US_ASCII)); output.fd.sync() }
             Files.move(pending.toPath(), flag.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             record(ResidentActivationState.ENABLED)
         } catch (_: Exception) {
@@ -97,8 +107,10 @@ internal class ResidentLiveGate(private val root: File, private val buildCode: L
         } finally { pending.delete() }
     }
     /** Consume before opening native owners. A native crash cannot leave an auto-restart loop armed. */
-    fun consume() {
-        check(flag.length() in 1..128 && flag.readText(Charsets.US_ASCII) == token) { "live-trial-not-enabled" }
+    fun consume(validation: Boolean = false) {
+        check(if (validation) validationArmed() else flag.length() in 1..128 && flag.readText(Charsets.US_ASCII) == token) {
+            "live-trial-not-enabled"
+        }
         Files.delete(flag.toPath())
         // The activation flag, not the optional diagnostic receipt, controls execution.
         runCatching { record(ResidentActivationState.CONSUMED) }

@@ -10,7 +10,8 @@ internal object RootLabMemoryProfile {
     const val BUDGETED_MODE = "continuous-budgeted"
     enum class Limits(val rssKiB: Long, val pssKiB: Long?) {
         STANDARD(384 * 1024L, null),
-        BUDGETED(448 * 1024L, 352 * 1024L)
+        BUDGETED(448 * 1024L, 352 * 1024L),
+        LIVE_VALIDATION(LiveAudioValidationPolicy.RSS_LIMIT_KIB, LiveAudioValidationPolicy.PSS_LIMIT_KIB)
     }
     fun forMode(mode: String): Limits =
         if (mode in setOf(BUDGETED_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE,

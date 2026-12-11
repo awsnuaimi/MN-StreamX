@@ -32,7 +32,11 @@ class PolishCaptionService : Service() {
     }
     private var active: Session? = null
 
-    private inner class Session(val id: Int, val client: Messenger, direct: Boolean) : CaptionAudioInput {
+    private inner class Session(val id: Int, val client: Messenger, direct: Boolean,
+        override val allowResidentTrial: Boolean) : CaptionAudioInput, ResidentValidationHandoff {
+        @Volatile private var serialAfterValidation = false
+        override fun requestSerialAfterValidation() { serialAfterValidation = true }
+        fun shouldReturnToSerial() = serialAfterValidation
         private var totalDropped = 0L
         val accounting = CaptionAudioAccounting()
         @Volatile private var continuousPcm = false
@@ -108,7 +112,8 @@ class PolishCaptionService : Service() {
             // Superseded clients must also receive a terminal result.
             stopSession(CaptionProgress(CaptionStatus.POLISH_STOPPED), CaptionStopOrigin.SERVICE_REPLACED)
             val session = Session(message.arg1, sender, target == CaptionLanguage.ARABIC &&
-                noBackupFilesDir.resolve("direct-lab/phase5-model").exists())
+                noBackupFilesDir.resolve("direct-lab/phase5-model").exists(),
+                allowResidentTrial = !message.data.getBoolean("serialOnly", false))
             try { sender.binder.linkToDeath(session.death, 0) } catch (_: RemoteException) { return true }
             active = session
             CaptionDiagnosticJournal.clearDirectTotals()
@@ -126,7 +131,10 @@ class PolishCaptionService : Service() {
                     session.accounting.beginClosing()
                     session.frames.cancel()
                     session.flushAudioDrops()
-                    session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(result))
+                    session.reply(PolishCaptionWire.DONE, PolishCaptionWire.state(result).apply {
+                        // This runs only after the inference job (including native owners) has joined.
+                        putBoolean("residentValidationFallback", session.shouldReturnToSerial())
+                    })
                     stopSession(origin = CaptionStopOrigin.SERVICE_FINISHED)
                 }
             }
