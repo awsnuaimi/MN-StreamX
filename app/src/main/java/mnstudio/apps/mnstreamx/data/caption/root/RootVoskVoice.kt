@@ -38,6 +38,9 @@ internal class RootVoskVoice(folder: File) : RootSpeechRecognizer, AutoCloseable
         // Partial word metadata only confirms the pause. Only the final Result() text is emitted.
         return result(recognizer.result)
     }
+    // Hard time boundary, independent of silence or partial confidence. The final native
+    // hypothesis may be empty; the stream records this explicitly and never fabricates text.
+    override fun forceBoundary() = result(checkNotNull(voice).result)
     override fun reset() { checkNotNull(voice).reset(); audioSamples = 0 }
     override fun close() {
         val previous = voice ?: return; voice = null

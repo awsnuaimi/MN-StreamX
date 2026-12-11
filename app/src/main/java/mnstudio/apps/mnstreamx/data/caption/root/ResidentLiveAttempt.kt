@@ -27,7 +27,8 @@ internal class ResidentLiveAttempt(private val file: File,
     private val started = now()
     private var lastSave: Long? = null
     private var value = ResidentTrialSnapshot(ResidentTrialPhase.STARTING, ResidentTrialStage.CONTROLS, wall(),
-        buildCode = buildCode.coerceIn(0, MAX_NUMBER), liveValidation = liveValidation)
+        buildCode = buildCode.coerceIn(0, MAX_NUMBER), liveValidation = liveValidation,
+        segmentationBounded = liveValidation)
     @Synchronized fun begin() = save(true)
     @Synchronized fun consumed() { value = value.copy(consumed = true); save(true) }
     @Synchronized fun stage(stage: ResidentTrialStage) { value = value.copy(stage = stage); save(true) }
@@ -41,6 +42,13 @@ internal class ResidentLiveAttempt(private val file: File,
             rejected = metrics.rejected, queueDrops = metrics.queueDrops, resets = metrics.resets,
             missingMs = metrics.missingMs, startAgeMs = metrics.startAgeMs, endAgeMs = metrics.endAgeMs,
             speechMs = metrics.speechMs, textMs = metrics.textMs)
+        save()
+    }
+    @Synchronized fun segmentation(stats: RootSpeechStream.Segmentation) {
+        if (!value.segmentationBounded) return
+        value = value.copy(naturalCuts = stats.natural, acousticCuts = stats.acoustic,
+            forcedCuts = stats.forced, forcedEmpty = stats.forcedEmpty,
+            maxUtteranceMs = stats.maxUtteranceMs, timestampRepairs = stats.timestampRepairs)
         save()
     }
     @Synchronized fun deadline(error: CaptionDeadlineException) {
@@ -72,9 +80,10 @@ internal class ResidentLiveAttempt(private val file: File,
             val parent = checkNotNull(file.parentFile)
             check(parent.isDirectory || parent.mkdirs())
             val json = JsonObject().apply {
-                addProperty("schema", if (value.liveValidation) 4 else 3); addProperty("revision", DirectLabPolicy.REVISION)
+                addProperty("schema", if (value.segmentationBounded) 5 else if (value.liveValidation) 4 else 3); addProperty("revision", DirectLabPolicy.REVISION)
                 val row = Gson().toJsonTree(value).asJsonObject
                 if (!value.liveValidation) row.remove("liveValidation")
+                if (!value.segmentationBounded) (segmentationNumbers + "segmentationBounded").forEach(row::remove)
                 add("record", row)
             }
             pending.outputStream().use { output ->
@@ -89,18 +98,23 @@ internal class ResidentLiveAttempt(private val file: File,
         private const val MAX_NUMBER = 999_999_999_999L
         private val numbers = setOf("elapsedMs", "audioMs", "attempts", "accepted", "rejected", "queueDrops", "resets",
             "missingMs", "startAgeMs", "endAgeMs", "rssKiB", "hwmKiB", "peakPssKiB")
+        private val segmentationNumbers = setOf("naturalCuts", "acousticCuts", "forcedCuts", "forcedEmpty",
+            "maxUtteranceMs", "timestampRepairs")
         fun read(file: File): ResidentTrialSnapshot? = runCatching {
             require(file.length() in 1..8192)
             val root = file.reader().use { JsonParser.parseReader(it).asJsonObject }
             val schema = root["schema"].asJsonPrimitive
-            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2", "3", "4") &&
+            require(root.keySet() == setOf("schema", "revision", "record") && schema.isNumber && schema.asString in setOf("1", "2", "3", "4", "5") &&
                 root["revision"].asString == DirectLabPolicy.REVISION)
             val row = root["record"].asJsonObject
             val v2 = schema.asInt >= 2; val v3 = schema.asInt >= 3
             val timing = if (v3) setOf("speechMs", "textMs", "deadlineValue", "deadlineLimit") else emptySet()
-            val extraNumbers = (if (v2) setOf("buildCode") else emptySet()) + timing
+            val v4 = schema.asInt >= 4; val v5 = schema.asInt >= 5
+            val segmentation = if (v5) segmentationNumbers else emptySet()
+            val extraNumbers = (if (v2) setOf("buildCode") else emptySet()) + timing + segmentation
             val extra = (if (v2) setOf("buildCode", "stopOrigin") else emptySet()) + timing +
-                (if (v3) setOf("deadlineKind") else emptySet()) + (if (schema.asInt == 4) setOf("liveValidation") else emptySet())
+                (if (v3) setOf("deadlineKind") else emptySet()) + (if (v4) setOf("liveValidation") else emptySet()) +
+                segmentation + (if (v5) setOf("segmentationBounded") else emptySet())
             require(row.keySet() == numbers + setOf("phase", "stage", "reason", "refusal", "consumed", "pcm", "startedAtMs") + extra)
             for (name in numbers + "startedAtMs" + extraNumbers) {
                 val item = row[name].asJsonPrimitive
@@ -108,7 +122,11 @@ internal class ResidentLiveAttempt(private val file: File,
                 require(item.asLong in 0..if (name == "startedAtMs") 4_102_444_800_000L else MAX_NUMBER)
             }
             require(row["consumed"].asJsonPrimitive.isBoolean && row["pcm"].asJsonPrimitive.isBoolean)
-            if (schema.asInt == 4) require(row["liveValidation"].asJsonPrimitive.isBoolean && row["liveValidation"].asBoolean)
+            if (v4) require(row["liveValidation"].asJsonPrimitive.isBoolean && row["liveValidation"].asBoolean)
+            if (v5) {
+                require(row["segmentationBounded"].asJsonPrimitive.isBoolean && row["segmentationBounded"].asBoolean)
+                require(row["forcedEmpty"].asLong <= row["forcedCuts"].asLong)
+            }
             ResidentTrialSnapshot(
                 phase = ResidentTrialPhase.valueOf(row["phase"].asString),
                 stage = ResidentTrialStage.valueOf(row["stage"].asString), startedAtMs = row["startedAtMs"].asLong,
@@ -126,7 +144,13 @@ internal class ResidentLiveAttempt(private val file: File,
                 deadlineKind = if (v3) CaptionDeadlineKind.valueOf(row["deadlineKind"].asString) else CaptionDeadlineKind.NONE,
                 deadlineValue = if (v3) row["deadlineValue"].asLong else 0,
                 deadlineLimit = if (v3) row["deadlineLimit"].asLong else 0,
-                liveValidation = schema.asInt == 4)
+                liveValidation = v4, segmentationBounded = v5,
+                naturalCuts = if (v5) row["naturalCuts"].asLong else 0,
+                acousticCuts = if (v5) row["acousticCuts"].asLong else 0,
+                forcedCuts = if (v5) row["forcedCuts"].asLong else 0,
+                forcedEmpty = if (v5) row["forcedEmpty"].asLong else 0,
+                maxUtteranceMs = if (v5) row["maxUtteranceMs"].asLong else 0,
+                timestampRepairs = if (v5) row["timestampRepairs"].asLong else 0)
         }.getOrNull()
     }
 }

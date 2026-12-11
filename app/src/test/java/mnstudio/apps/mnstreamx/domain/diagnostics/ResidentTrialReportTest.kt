@@ -7,6 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResidentTrialReportTest {
+    @Test fun savedBoundedSegmentationUsesFixedNumericFieldsOnly() {
+        val row = ResidentTrialSnapshot(ResidentTrialPhase.STOPPED, ResidentTrialStage.INFERENCE, 0,
+            liveValidation = true, segmentationBounded = true, naturalCuts = 2, acousticCuts = 1,
+            forcedCuts = 3, forcedEmpty = 1, maxUtteranceMs = 6100, timestampRepairs = 2)
+        val lines = ResidentTrialReport.lines(row, false)
+        assertTrue(lines.contains("RESIDENT_LAST_SEGMENTS | policy=bounded_v1,natural=2,acoustic=1,forced=3,empty=1"))
+        assertTrue(lines.contains("RESIDENT_LAST_SEGMENT_TIMING | max_ms=6100,timestamp_repairs=2,target_ms=6000"))
+        assertFalse(ResidentTrialReport.lines(row.copy(segmentationBounded = false), false).any { it.contains("LAST_SEGMENT") })
+    }
     @Test fun failedDeadlineDetailsAreSeparateFromTheAgesOfPreviouslyAcceptedCues() {
         val record = ResidentTrialSnapshot(ResidentTrialPhase.STOPPED, ResidentTrialStage.INFERENCE, 0,
             reason = ResidentTrialReason.LAG, endAgeMs = 3601, speechMs = 7000, textMs = 1400,

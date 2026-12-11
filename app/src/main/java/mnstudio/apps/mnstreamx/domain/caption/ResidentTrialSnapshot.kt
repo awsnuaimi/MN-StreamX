@@ -17,4 +17,7 @@ data class ResidentTrialSnapshot(val phase: ResidentTrialPhase, val stage: Resid
     val speechMs: Long = 0, val textMs: Long = 0,
     val deadlineKind: CaptionDeadlineKind = CaptionDeadlineKind.NONE,
     val deadlineValue: Long = 0, val deadlineLimit: Long = 0,
-    val liveValidation: Boolean = false)
+    val liveValidation: Boolean = false,
+    val segmentationBounded: Boolean = false,
+    val naturalCuts: Long = 0, val acousticCuts: Long = 0, val forcedCuts: Long = 0,
+    val forcedEmpty: Long = 0, val maxUtteranceMs: Long = 0, val timestampRepairs: Long = 0)

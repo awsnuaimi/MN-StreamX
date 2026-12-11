@@ -154,7 +154,7 @@ class RootCaptionLabActivity : Activity() {
             choices += button; column.addView(button)
         }
         column.addView(TextView(this).apply {
-            text = "Test 26: Live-Audiotest (Polnisch → Arabisch), einmalig, zwei MT-Threads, maximal 5 Minuten nach dem Laden. Keine Aufnahme. Zuerst Tests 2, 8, 21, 23 und 25 mit dieser App-Version abschließen. Diese Seite schließen, einen polnischen Live-Sender öffnen und die generierten arabischen Untertitel starten. RSS 384 MiB, PSS 352 MiB; bei kontrolliertem Ende neuer serieller Untertitelstart, sofern Ressourcen ausreichen. Aktivierung verfällt nach 10 Minuten. Normalen Fehlerdiagnosebericht teilen."
+            text = "Test 26: Live-Audiotest (Polnisch → Arabisch), einmalig, zwei MT-Threads, maximal 5 Minuten nach dem Laden. Keine Aufnahme. Natürliche Sprechpausen bevorzugt; spätestens nach etwa 6 Sekunden PCM wird ein Decoder-Ergebnis angefordert. Zuerst Tests 2, 8, 21, 23 und 25 mit dieser App-Version abschließen. Diese Seite schließen, einen polnischen Live-Sender öffnen und die generierten arabischen Untertitel starten. RSS 384 MiB, PSS 352 MiB; bei kontrolliertem Ende neuer serieller Untertitelstart, sofern Ressourcen ausreichen. Aktivierung verfällt nach 10 Minuten. Normalen Fehlerdiagnosebericht teilen."
         })
         val validationButton = Button(this).apply {
             text = "26. Live-Audiotest · 5 Minuten · 2 MT-Threads aktivieren"

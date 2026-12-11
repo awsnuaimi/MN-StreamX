@@ -13,6 +13,27 @@ class ResidentLiveAttemptTest {
     private fun com.google.gson.JsonObject.removeV3Fields() {
         listOf("speechMs", "textMs", "deadlineKind", "deadlineValue", "deadlineLimit").forEach(::remove)
     }
+    @Test fun boundedSegmentationCountersSurviveTerminalSaveAndLegacySchemaFourRemainsReadable() {
+        ResidentLiveAttempt(file, liveValidation = true).apply {
+            begin(); consumed(); audioStarted()
+            segmentation(RootSpeechStream.Segmentation(2, 1, 3, 1, 6100, 2))
+            end(ResidentTrialPhase.STOPPED, ResidentTrialReason.LAG)
+        }
+        val saved = checkNotNull(ResidentLiveAttempt.read(file))
+        assertTrue(saved.segmentationBounded); assertEquals(3L, saved.forcedCuts)
+        assertEquals(1L, saved.forcedEmpty); assertEquals(6100L, saved.maxUtteranceMs)
+        assertEquals(2L, saved.timestampRepairs); assertEquals(2L, saved.naturalCuts)
+        val json = JsonParser.parseString(file.readText()).asJsonObject
+        val row = json["record"].asJsonObject
+        row.addProperty("forcedEmpty", 4); file.writeText(json.toString())
+        assertNull(ResidentLiveAttempt.read(file))
+        json.addProperty("schema", 4)
+        listOf("segmentationBounded", "naturalCuts", "acousticCuts", "forcedCuts", "forcedEmpty",
+            "maxUtteranceMs", "timestampRepairs").forEach(row::remove)
+        file.writeText(json.toString())
+        val legacy = checkNotNull(ResidentLiveAttempt.read(file))
+        assertTrue(legacy.liveValidation); assertFalse(legacy.segmentationBounded)
+    }
     @Test fun timingAndTheFailedLagValueSurviveWhenTheLastAcceptedCueWasStillWithinBudget() {
         ResidentLiveAttempt(file, buildCode = 136801).apply {
             begin(); consumed(); audioStarted()

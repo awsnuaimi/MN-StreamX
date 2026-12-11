@@ -92,7 +92,7 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                                     guard.check()
                                     val sourceVoice = ResidentSpeechVoice(voice, onClause = { count ->
                                         CaptionDiagnosticJournal.record("RESIDENT_BOUNDARIES", 0, "count=$count")
-                                    }) { guard.check() }
+                                    }, bounded = validation, onSegmentation = attempt::segmentation) { guard.check() }
                                     val speech = object : ContinuousCaptionScheduler.Voice {
                                         override fun accept(window: mnstudio.apps.mnstreamx.domain.caption.AudioWindow,
                                             check: () -> Unit, deliver: (ContinuousCaptionScheduler.Segment) -> Unit) {

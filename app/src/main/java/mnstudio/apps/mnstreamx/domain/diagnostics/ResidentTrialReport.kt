@@ -44,6 +44,10 @@ object ResidentTrialReport {
         add("RESIDENT_LAST | phase=${record.phase},stage=${record.stage},reason=${record.reason}")
         add("RESIDENT_LAST_BUILD | version_code=${n(record.buildCode)}")
         if (record.liveValidation) add("RESIDENT_LAST_MODE | mode=LIVE_VALIDATION,mt_threads=2,limit_ms=300000")
+        if (record.segmentationBounded) {
+            add("RESIDENT_LAST_SEGMENTS | policy=bounded_v1,natural=${n(record.naturalCuts)},acoustic=${n(record.acousticCuts)},forced=${n(record.forcedCuts)},empty=${n(record.forcedEmpty)}")
+            add("RESIDENT_LAST_SEGMENT_TIMING | max_ms=${n(record.maxUtteranceMs)},timestamp_repairs=${n(record.timestampRepairs)},target_ms=6000")
+        }
         add("RESIDENT_LAST_CANCEL | origin=${record.stopOrigin}")
         add("RESIDENT_LAST_START | at=${Instant.ofEpochMilli(record.startedAtMs.coerceIn(0, 4_102_444_800_000L))}")
         add("RESIDENT_LAST_INPUT | consumed=${record.consumed},pcm=${record.pcm},audio_ms=${n(record.audioMs)}")
