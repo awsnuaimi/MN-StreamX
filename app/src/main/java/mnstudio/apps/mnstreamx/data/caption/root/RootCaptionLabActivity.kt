@@ -1,6 +1,8 @@
 package mnstudio.apps.mnstreamx.data.caption.root
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +34,7 @@ class RootCaptionLabActivity : Activity() {
     private lateinit var closeButton: Button
     private var busy = false
     private var ran = false
+    private var pickingWav = false
     private var data: JSONObject? = null
     private var guard: RootLabGuard? = null
     private val root by lazy { noBackupFilesDir.resolve("root-caption-lab") }
@@ -137,6 +140,19 @@ class RootCaptionLabActivity : Activity() {
             val button = Button(this).apply { text = label; setOnClickListener { start(mode) } }
             choices += button; column.addView(button)
         }
+        column.addView(TextView(this).apply {
+            text = "Tests 19–25: Dauertest mit zwei MT-Threads, 384 MiB RSS, keine Live-Freigabe. Erst Test 2 und 8 derselben Version. Synthetische Probe wird wiederholt; Echtzeitmodus liefert 100-ms-Blöcke zeitgesteuert. Test 24: lokale WAV-Datei (PCM16, mono, 16 kHz, 60–300 Sekunden). Nur eigene oder freigegebene Audiodateien auswählen; erkannte Texte können im geteilten Bericht stehen. Test 25 bricht absichtlich nach 12 Sekunden verarbeiteter Probe ab; Bericht muss die Freigabe der Besitzer bestätigen. Kein Video."
+        })
+        val enduranceLabels = listOf("60 s · maximale Geschwindigkeit", "180 s · maximale Geschwindigkeit",
+            "300 s · maximale Geschwindigkeit", "60 s · Echtzeit-Zufuhr", "300 s · Echtzeit-Zufuhr",
+            "Eigene WAV-Datei · Echtzeit-Zufuhr", "Kontrollierter Abbruch · 12 s")
+        RootEndurancePolicy.plans.forEachIndexed { index, plan ->
+            val button = Button(this).apply {
+                text = "${19 + index}. Dauertest · ${enduranceLabels[index]}"
+                setOnClickListener { if (plan.natural) chooseWav() else start(plan.mode) }
+            }
+            choices += button; column.addView(button)
+        }
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
         closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }
@@ -168,8 +184,28 @@ class RootCaptionLabActivity : Activity() {
             catch (e: Throwable) { report.failWrite(stream); throw e }
         }
     }
-    private fun start(mode: String) {
-        if (busy || ran) return
+    @Suppress("DEPRECATION")
+    private fun chooseWav() {
+        if (busy || ran || pickingWav) return
+        pickingWav = true
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, 383)
+        } catch (_: Exception) {
+            pickingWav = false; status.append("\nKein Dateiauswahldienst verfügbar.")
+        }
+    }
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 383) return
+        pickingWav = false
+        if (resultCode == RESULT_OK) data?.data?.let { start("endurance-natural-wav", it) }
+    }
+    private fun start(mode: String, wav: Uri? = null) {
+        if (busy || ran || pickingWav) return
         if (!started.compareAndSet(false, true)) { status.append("\nBitte schließen und erneut öffnen."); return }
         busy = true; ran = true; choices.forEach { it.isEnabled = false }; liveChoices.forEach { it.isEnabled = false }
         shareButton.isEnabled = false; closeButton.requestFocus()
@@ -184,7 +220,7 @@ class RootCaptionLabActivity : Activity() {
         limits.pssKiB?.let { data!!.put("pss_limit_kib", it) }
         marker.delete()
         save()
-        main.postDelayed(timeout, 240000)
+        main.postDelayed(timeout, RootEndurancePolicy.watchdogMillis(mode))
         val current = RootLabGuard(this, checkNotNull(data), ::save); guard = current
         val sampling = sampler.scheduleAtFixedRate({ current.poll() }, 100, 100, TimeUnit.MILLISECONDS)
         worker.execute {
@@ -192,7 +228,8 @@ class RootCaptionLabActivity : Activity() {
             try {
                 check(tree.beginMaintenance()) { "stop-captions-before-testing" }; locked = true
                 RootCaptionExperiment(this, noBackupFilesDir.resolve("direct-lab/phase5-model"),
-                    root.resolve("shared-v1"), checkNotNull(data), current).run(mode)
+                    root.resolve("shared-v1"), checkNotNull(data), current,
+                    wav?.let { uri -> { contentResolver.openInputStream(uri) ?: error("endurance-wav-unavailable") } }).run(mode)
                 synchronized(checkNotNull(data)) { data!!.put("status", "completed") }
             } catch (e: Throwable) {
                 synchronized(checkNotNull(data)) {

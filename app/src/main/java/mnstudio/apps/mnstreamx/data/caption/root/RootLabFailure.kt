@@ -15,7 +15,8 @@ internal object RootLabFailure {
         "stop-captions-before-testing", "unsupported-thread-count", "insufficient-storage", "speech-empty", "translation-all-rejected",
         "translation-outcome-duplicate", "translation-outcome-missing", "translation-rejection-unknown",
         "fixture-replay-empty", "fixture-replay-input-limit", "fixture-replay-invalid", "fixture-replay-ambiguous",
-        "fixture-replay-incomplete",
+        "fixture-replay-incomplete", "endurance-wav-format", "endurance-wav-duration",
+        "endurance-test-abort", "endurance-wav-truncated", "endurance-wav-unavailable", "endurance-metric-limit",
         "translation-output-invalid", "translation-output-index", "invalid-resident-lease", "wrong-lease-owner", "inference-still-active")
 
     fun reason(error: Throwable): String {

@@ -14,6 +14,7 @@ import mnstudio.apps.mnstreamx.domain.caption.AudioWindow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -23,10 +24,11 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Explicit synthetic experiment. Does not connect to a player or change caption preferences. */
 internal class RootCaptionExperiment(private val context: Context, private val source: File,
-    private val derived: File, private val report: JSONObject, private val guard: RootLabGuard) {
+    private val derived: File, private val report: JSONObject, private val guard: RootLabGuard,
+    private val wavInput: (() -> InputStream)? = null) {
     private val work = DirectWorkProfile(cpuNanos = Debug::threadCpuTimeNanos)
     private val timings = RootLabWorkProfile(work)
-    private data class Pending(val segment: RootSpeechStream.Segment, val readyNanos: Long?)
+    private data class Pending(val segment: RootSpeechStream.Segment, val readyNanos: Long?, val readyMillis: Long)
     private fun memoryCheck(stage: String, reserve: Long = 0, projected: Boolean = false,
         persist: Boolean = true, scope: Scope = Scope.SETUP_CHECK) = work.measure(scope) {
         guard.check(stage, reserve, projected, persist)
@@ -39,6 +41,8 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         } finally { if (interrupted) Thread.currentThread().interrupt() }
     }
     private fun result(key: String, value: Any) = synchronized(report) { report.put(key, value); Unit }
+    private fun <T : AutoCloseable, R> T.tracked(label: String, enabled: Boolean, block: (T) -> R): R =
+        if (enabled) enduranceUse({ result(label, true) }, block) else use(block)
     fun run(mode: String) {
         try { runCore(mode) } finally {
             if (mode == RootLabReplayPolicy.MODE && synchronized(report) { !report.has("capture_phase") })
@@ -47,6 +51,12 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         }
     }
     private fun runCore(mode: String) {
+        val endurance = RootEndurancePolicy.plan(mode)
+        if (endurance != null) {
+            result("endurance_policy", "standard-endurance-v1")
+            result("deadline_ms", endurance.deadlineMillis)
+            result("live_qualified", false)
+        }
         val capture = if (mode == RootLabReplayPolicy.MODE) RootLabReplayCapture() else null
         if (capture != null) {
             result("audit_purpose", "translation-consistency"); result("throughput_qualified", false)
@@ -125,7 +135,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             }
             compareControls(samples)
         } else {
-            require(mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
+            require(endurance != null || mode in setOf("resident-control", "continuous-speech", RootLabMemoryProfile.BUDGETED_MODE,
                 RootLabThreadPolicy.CONTROL_MODE, RootLabThreadPolicy.CONTINUOUS_MODE, RootLabProbePolicy.MODE,
                 RootLabReplayPolicy.MODE, RootLabThreadPolicy.STANDARD_TWO, RootLabThreadPolicy.CONTROL_THREE,
                 RootLabThreadPolicy.STANDARD_THREE))
@@ -160,19 +170,19 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 RootResidentRuntime(derived, { stage ->
                     memoryCheck(stage, scope = if (runtimeReady) Scope.MT_CHECK else Scope.SETUP_CHECK)
                 }, intraOpThreads = mtThreads)
-            }.use { resident ->
+            }.tracked("resident_owner_closed", endurance != null) { resident ->
                 runtimeReady = true
-                CompactCaptionVocabulary(derived.resolve("vocab.bin"), 65001).use { vocabulary ->
+                CompactCaptionVocabulary(derived.resolve("vocab.bin"), 65001).tracked("vocabulary_owner_closed", endurance != null) { vocabulary ->
                     work.measure(Scope.MT_ENGINE_SETUP) {
                         DirectLabEngine(source, resident, vocabulary, work) { stage, _ ->
                             memoryCheck(stage, persist = false, scope = Scope.MT_CHECK)
                         }
-                    }.use { engine ->
+                    }.tracked("mt_engine_closed", endurance != null) { engine ->
                         result("initialization_ms", clock() - started)
                         result("shared_bytes", resident.sharedBytes); result("zero_copy_tensors", resident.sharedTensors)
                         if (RootLabThreadPolicy.residentControl(mode)) {
                             controls(engine, samples); compareControls(samples)
-                        } else speech(engine, resident, samples, capture)
+                        } else speech(engine, resident, samples, capture, endurance)
                         work.measure(Scope.MT_PARK) { resident.park() }; memoryCheck("resident-parked")
                     }
                 }
@@ -188,6 +198,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
         }
         result("wall_ms", clock() - started)
         memoryCheck("owners-closed")
+        if (endurance != null) writeEnduranceAssessment(endurance)
     }
     private fun controls(engine: DirectLabEngine, samples: JSONArray) {
         val began = clock()
@@ -231,17 +242,36 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             comparison?.optString("parity_with_serial"), threads)) { "run-controls-first" }
     }
     private fun speech(engine: DirectLabEngine, resident: RootResidentRuntime, samples: JSONArray,
-        capture: RootLabReplayCapture? = null) {
+        capture: RootLabReplayCapture? = null, plan: RootEndurancePolicy.Plan? = null) {
+        if (plan == null) speechCore(engine, resident, samples, capture, null, null)
+        else {
+            val audio = if (plan.natural) RootWavAudio.open(wavInput?.invoke() ?: error("endurance-wav-unavailable"))
+                else RootRepeatedAudio(plan.seconds)
+            audio.tracked("audio_input_closed", true) { speechCore(engine, resident, samples, null, plan, it) }
+        }
+    }
+    private fun speechCore(engine: DirectLabEngine, resident: RootResidentRuntime, samples: JSONArray,
+        capture: RootLabReplayCapture?, plan: RootEndurancePolicy.Plan?, audio: RootEnduranceAudio?) {
         val vosk = context.noBackupFilesDir.resolve("caption-models")
             .resolve(PolishVoskModels.bundle.id).resolve(PolishVoskModels.FOLDER)
         check(vosk.isDirectory) { "install-polish-voice-first" }
         work.measure(Scope.MT_PARK) { resident.park() }
         memoryCheck("vosk-admission", 160, projected = true, scope = Scope.ASR_CHECK)
-        work.measure(Scope.ASR_MODEL_LOAD) { RootVoskVoice(vosk) }.use { voice ->
+        work.measure(Scope.ASR_MODEL_LOAD) { RootVoskVoice(vosk) }.tracked("vosk_owner_closed", plan != null) { voice ->
             memoryCheck("vosk-resident", scope = Scope.ASR_CHECK)
             val timeline = clock()
             val intervals = mutableListOf<Pair<Long, Long>>()
-            val queue = ArrayBlockingQueue<Pending>(2)
+            val queue = ArrayBlockingQueue<Pending>(RootEndurancePolicy.QUEUE_CAPACITY)
+            val metrics = plan?.let { RootEnduranceMetrics(it.paced) }
+            val audioStart = timeline
+            if (plan != null && audio != null) {
+                result("audio_delivery", if (plan.paced) "paced" else "fast")
+                result("audio_kind", if (plan.natural) "local-wav-pcm16-mono-16khz" else "synthetic-polish-8khz-upsampled-repeat")
+                result("fixture_audio_ms", audio.sampleCount * 1000 / 16000)
+                result("expected_pcm_samples", audio.sampleCount)
+                result("speech_input_completed", false)
+                result("mt_projection_growth_mib", RootEndurancePolicy.MT_RESERVE_MIB + 16)
+            }
             val done = AtomicBoolean(); val failure = AtomicReference<Throwable?>()
             var attempts = 0
             var translated = 0
@@ -264,9 +294,11 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                     while (!done.get() || queue.isNotEmpty()) {
                         val pending = work.measure(Scope.MT_POLL_WAIT) { queue.poll(100, TimeUnit.MILLISECONDS) } ?: continue
                         work.elapsedFrom(Scope.MT_QUEUE_AGE, pending.readyNanos)
+                        metrics?.begin(pending.readyMillis, clock())
                         val segment = pending.segment
                         work.measure(Scope.MT_JOB) {
-                            memoryCheck("translate-utterance", 24, projected = true, scope = Scope.MT_CHECK)
+                            memoryCheck("translate-utterance", if (plan == null) 24 else RootEndurancePolicy.MT_RESERVE_MIB,
+                                projected = true, scope = Scope.MT_CHECK)
                             val translationStart = clock()
                             attempts++
                             attemptProgress()
@@ -280,6 +312,8 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                                 }
                             } } finally { intervals += translationStart to clock() }
                             capture?.outcome(segment, outcome)
+                            metrics?.finish(pending.readyMillis, clock(), segment.endUs, audioStart,
+                                outcome is RootTranslationAttempt.Outcome.Accepted)
                             synchronized(report) {
                                 when (outcome) {
                                     is RootTranslationAttempt.Outcome.Accepted -> {
@@ -301,6 +335,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                                 attemptProgress()
                             }
                             work.measure(Scope.MT_PARK) { resident.park() }
+                            if (plan != null) memoryCheck("translation-complete", scope = Scope.MT_CHECK)
                         }
                     }
                 } catch (e: Throwable) { failure.set(e); guard.fail("translation-worker-stopped"); throw e }
@@ -313,18 +348,54 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 result("speech_start_ms", began - timeline)
                 fun offer(segment: RootSpeechStream.Segment) {
                     capture?.offer(segment)
-                    if (!queue.offer(Pending(segment, work.mark()))) dropped++
+                    val accepted = queue.offer(Pending(segment, work.mark(), clock()))
+                    if (!accepted) dropped++
+                    metrics?.offer(accepted, queue.size)
                 }
-                // No sleep: intentionally stresses throughput; this is not live playback or a sync test.
-                repeat(3) { repetition ->
-                    for (window in DirectHybridFixture.windows()) {
+                if (plan == null || audio == null) {
+                    // Original 18-second smoke test remains unchanged.
+                    repeat(3) { repetition ->
+                        for (window in DirectHybridFixture.windows()) {
+                            failure.get()?.let { throw it }
+                            stream.accept(AudioWindow(window.samples, window.startUs + repetition * 6_000_000L),
+                                beforeChunk = { memoryCheck("speech-chunk", persist = false, scope = Scope.ASR_CHECK) }, delivered = ::offer)
+                        }
+                    }
+                } else {
+                    var lastProgress = audioStart
+                    while (true) {
                         failure.get()?.let { throw it }
-                        stream.accept(AudioWindow(window.samples, window.startUs + repetition * 6_000_000L),
-                            beforeChunk = { memoryCheck("speech-chunk", persist = false, scope = Scope.ASR_CHECK) }, delivered = ::offer)
+                        memoryCheck("speech-chunk", persist = false, scope = Scope.ASR_CHECK)
+                        val window = audio.next() ?: break
+                        val endUs = window.startUs + window.samples.size * 1_000_000L / 16000
+                        if (plan.paced) {
+                            val target = audioStart + RootEndurancePolicy.releaseMillis(endUs)
+                            while (clock() < target) {
+                                failure.get()?.let { throw it }
+                                memoryCheck("speech-chunk", persist = false, scope = Scope.ASR_CHECK)
+                                Thread.sleep((target - clock()).coerceIn(1, 100))
+                            }
+                        }
+                        stream.accept(window, beforeChunk = {
+                            memoryCheck("speech-chunk", persist = false, scope = Scope.ASR_CHECK)
+                        }, delivered = ::offer)
+                        metrics?.chunk(clock(), audioStart, endUs)
+                        if (plan.abortAtMs != null && stream.audioSamples * 1000 / 16000 >= plan.abortAtMs) {
+                            result("controlled_abort_triggered", true)
+                            error("endurance-test-abort")
+                        }
+                        if (clock() - lastProgress >= 1000) {
+                            result("audio_ms", stream.audioSamples * 1000 / 16000)
+                            result("utterance_queue_drops", dropped)
+                            lastProgress = clock()
+                        }
                     }
                 }
                 stream.finish(::offer)
-                inputCompleted = true
+                inputCompleted = audio == null || stream.audioSamples == audio.sampleCount
+            } catch (e: Throwable) {
+                if (plan != null) guard.fail(RootLabFailure.reason(e))
+                throw e
             } finally {
                 val speechEnd = clock()
                 result("speech_wall_ms", speechEnd - began)
@@ -333,13 +404,16 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 result("audio_ms", stream.audioSamples * 1000 / 16000)
                 result("discontinuities", stream.resets); result("missing_pcm_us", stream.gapsUs)
                 result("utterance_queue_drops", dropped)
-                result("audio_kind", "synthetic-polish-8khz-upsampled-repeat3")
-                result("fixture_audio_ms", 18000)
+                if (plan == null) {
+                    result("audio_kind", "synthetic-polish-8khz-upsampled-repeat3")
+                    result("fixture_audio_ms", 18000)
+                } else result("processed_pcm_samples", stream.audioSamples)
                 result("speech_input_completed", inputCompleted)
                 done.set(true)
                 // Never close Vosk, shared tensors, or sessions while a native worker still runs.
                 try { await(future) } finally {
                     worker.shutdown()
+                    if (plan != null) result("mt_worker_joined", future.isDone)
                     val combined = (clock() - timeline).coerceAtLeast(0L)
                     result("combined_wall_ms", combined)
                     val audioMillis = synchronized(report) { report.optLong("audio_ms") }
@@ -350,6 +424,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                         mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridPolicy.overlapMs(speechStart, speechEnd, it.first, it.second)
                     })
                     attemptProgress()
+                    metrics?.let { writeEnduranceMetrics(it.snapshot()) }
                     result("translation_outcome", when {
                         attempts == 0 -> "no_speech"
                         translated + rejected != attempts -> "interrupted"
@@ -360,8 +435,37 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 }
             }
             // Rejections are the subject of this audit, including an all-rejected capture.
-            if (capture == null) RootTranslationAttempt.requireAccepted(attempts, translated)
+            if (capture == null && plan == null) RootTranslationAttempt.requireAccepted(attempts, translated)
         }
+    }
+    private fun writeEnduranceMetrics(value: RootEnduranceMetrics.Snapshot) = synchronized(report) {
+        fun distribution(d: RootEnduranceMetrics.Distribution) = JSONObject().put("n", d.count)
+            .put("p50_ms", d.p50 ?: JSONObject.NULL).put("p95_ms", d.p95 ?: JSONObject.NULL)
+            .put("max_ms", d.max ?: JSONObject.NULL)
+        report.put("endurance_metrics", JSONObject().put("offered", value.offered)
+            .put("completed", value.completed).put("queue_drops", value.dropped)
+            .put("sampled_queue_peak", value.queuePeak).put("queue_capacity", RootEndurancePolicy.QUEUE_CAPACITY)
+            .put("queue_age", distribution(value.queueAge)).put("endpoint_to_result", distribution(value.endpointLatency))
+            .put("media_end_to_result", distribution(value.mediaEndLatency)).put("input_lag", distribution(value.inputLag)))
+        Unit
+    }
+    private fun writeEnduranceAssessment(plan: RootEndurancePolicy.Plan) = synchronized(report) {
+        val metrics = report.getJSONObject("endurance_metrics")
+        val attempts = report.optInt("translation_attempts")
+        val accepted = report.optInt("translated_utterances")
+        val complete = report.optBoolean("speech_input_completed") &&
+            report.optLong("processed_pcm_samples") == report.optLong("expected_pcm_samples") &&
+            report.optLong("missing_pcm_us") == 0L && report.optInt("discontinuities") == 0
+        val queueComplete = metrics.optInt("queue_drops") == 0 && metrics.optInt("offered") == attempts &&
+            metrics.optInt("completed") == attempts && accepted + report.optInt("rejected_utterances") == attempts
+        val memory = report.optLong("process_hwm_kib") in 1..SerialSharedPolicy.MAX_RSS_KIB
+        report.put("endurance_assessment", JSONObject().put("pcm_complete", complete)
+            .put("queue_complete", queueComplete).put("memory_within_limit", memory)
+            .put("memory_target_320_mib_met", report.optLong("process_hwm_kib") in 1..(320 * 1024L))
+            .put("acceptance_ratio", if (attempts > 0) accepted.toDouble() / attempts else JSONObject.NULL)
+            .put("fast_rtf_target_0_8_met", if (!plan.paced) report.optDouble("combined_rtf", 99.0) <= 0.8 else JSONObject.NULL)
+            .put("linguistic_quality_verified", false).put("live_qualified", false))
+        Unit
     }
     companion object {
         val TEXTS = listOf(
