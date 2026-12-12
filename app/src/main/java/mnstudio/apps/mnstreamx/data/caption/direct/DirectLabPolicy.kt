@@ -27,8 +27,28 @@ internal object DirectLabPolicy {
     fun admitted(available: Long, threshold: Long, low: Boolean, extraMiB: Long): Boolean =
         !low && available > maxOf(96 * MIB, threshold.coerceAtLeast(0)) + extraMiB * MIB
     fun tokenLimit(input: Int): Int { require(input in 1..192); return (input * 2 + 12).coerceIn(16, 48) }
-    fun memoryKb(status: String, key: String): Long? = status.lineSequence().firstOrNull { it.startsWith("$key:") }
-        ?.substringAfter(':')?.trim()?.split(Regex("\\s+"))?.let { parts ->
-            if (parts.size == 2 && parts[1] == "kB") parts[0].toLongOrNull()?.takeIf { it > 0 } else null
+    /** /proc/self/status is read on both the live and lab paths. Scan only the matching line.
+     * Do not allocate every preceding line or compile a regex for each memory counter. */
+    fun memoryKb(status: String, key: String): Long? {
+        val prefix = "$key:"
+        var index = status.indexOf(prefix)
+        while (index >= 0 && index != 0 && status[index - 1] != '\n' && status[index - 1] != '\r') {
+            index = status.indexOf(prefix, index + 1)
         }
+        if (index < 0) return null
+        index += prefix.length
+        fun spaces() {
+            while (index < status.length && (status[index] == ' ' || status[index] == '\t')) index++
+        }
+        spaces()
+        val start = index
+        while (index < status.length && status[index] in '0'..'9') index++
+        val amount = status.substring(start, index).toLongOrNull() ?: return null
+        val afterNumber = index
+        spaces()
+        if (amount <= 0L || index == afterNumber || !status.startsWith("kB", index)) return null
+        index += 2
+        spaces()
+        return if (index == status.length || status[index] == '\n' || status[index] == '\r') amount else null
+    }
 }

@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.util.AtomicFile
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -30,6 +32,7 @@ class RootCaptionLabActivity : Activity() {
     private val choices = mutableListOf<Button>()
     private val liveChoices = mutableListOf<Button>()
     private lateinit var status: TextView
+    private lateinit var timingResult: TextView
     private lateinit var shareButton: Button
     private lateinit var closeButton: Button
     private var busy = false
@@ -37,6 +40,7 @@ class RootCaptionLabActivity : Activity() {
     private var pickingWav = false
     private var data: JSONObject? = null
     private var guard: RootLabGuard? = null
+    private var screen: RootEnduranceScreen? = null
     private val root by lazy { noBackupFilesDir.resolve("root-caption-lab") }
     private val report by lazy { AtomicFile(root.resolve("latest.json")) }
     private val tree by lazy { CaptionStorageCoordinator(noBackupFilesDir.resolve("caption-models.lock")) }
@@ -171,6 +175,8 @@ class RootCaptionLabActivity : Activity() {
             }
         }
         liveChoices += validationButton; column.addView(validationButton)
+        timingResult = TextView(this).apply { textSize = 19f; visibility = View.GONE }
+        column.addView(timingResult)
         shareButton = Button(this).apply { text = "Bericht teilen"; setOnClickListener { share() } }
         column.addView(shareButton)
         closeButton = Button(this).apply { text = "Schließen / Versuch abbrechen"; setOnClickListener { terminate("cancelled") } }
@@ -201,7 +207,15 @@ class RootCaptionLabActivity : Activity() {
         synchronized(value) {
             check(root.isDirectory || root.mkdirs())
             val stream = report.startWrite()
-            try { stream.write(value.toString(2).toByteArray(Charsets.UTF_8)); report.finishWrite(stream) }
+            try {
+                // Interim endurance checkpoints are written under the probe lock. Avoid pretty
+                // printing them every five seconds. The shared report is always formatted.
+                val compact = value.optString("status") == "running" &&
+                    RootEndurancePolicy.plan(value.optString("mode")) != null
+                val json = if (compact) value.toString() else value.toString(2)
+                stream.write(json.toByteArray(Charsets.UTF_8))
+                report.finishWrite(stream)
+            }
             catch (e: Throwable) { report.failWrite(stream); throw e }
         }
     }
@@ -239,6 +253,11 @@ class RootCaptionLabActivity : Activity() {
             .put("playback_tested", false).put("live_audio_tested", false)
             .put("weights_changed", false).put("fresh_process", true)
         limits.pssKiB?.let { data!!.put("pss_limit_kib", it) }
+        val runScreen = RootEndurancePolicy.plan(mode)?.let {
+            status.append("\nDer Test fordert einen eingeschalteten Bildschirm an, solange diese Seite sichtbar ist.")
+            RootEnduranceScreen(window.decorView)
+        }
+        screen = runScreen
         marker.delete()
         save()
         main.postDelayed(timeout, RootEndurancePolicy.watchdogMillis(mode))
@@ -261,6 +280,7 @@ class RootCaptionLabActivity : Activity() {
                 // A poll may still be saving the report; guard owns synchronization.
                 current.finish(); guard = null
                 if (locked) tree.endMaintenance()
+                runScreen?.let { checkNotNull(data).put("endurance_screen", it.report()) }
                 save()
                 // Keep fixed-text controls for automatic parity checking in the next fresh process.
                 runCatching {
@@ -270,11 +290,18 @@ class RootCaptionLabActivity : Activity() {
                 }
                 main.post {
                     main.removeCallbacks(timeout); busy = false
+                    releaseScreen()
                     liveChoices.forEach { it.isEnabled = true }
-                    shareButton.isEnabled = true; shareButton.requestFocus()
+                    shareButton.isEnabled = true
                     val value = checkNotNull(data)
                     val pssText = if (value.has("pss_limit_kib")) "\nPSS: ${value.optLong("peak_sampled_pss_kib") / 1024} MiB / ${value.optLong("pss_limit_kib") / 1024} MiB" else ""
-                    status.text = "${value.optString("status")} · ${value.optString("stop_reason")}\nRSS: ${value.optLong("peak_sampled_rss_kib") / 1024} MiB / ${value.optLong("rss_limit_kib") / 1024} MiB$pssText\nInitialisierung: ${value.optLong("initialization_ms")} ms\nÜbersetzung: ${value.optLong("translation_ms")} ms\nBericht teilen, danach schließen und für den nächsten Test erneut öffnen."
+                    val timing = RootEnduranceScreen.summary(value)
+                    if (timing.isNotEmpty()) {
+                        timingResult.text = timing.trim()
+                        timingResult.visibility = View.VISIBLE
+                    }
+                    status.text = "${value.optString("status")} · ${value.optString("stop_reason")}\nRSS: ${value.optLong("peak_sampled_rss_kib") / 1024} MiB / ${value.optLong("rss_limit_kib") / 1024} MiB$pssText\nInitialisierung: ${value.optLong("initialization_ms")} ms\nÜbersetzung: ${value.optLong("translation_ms")} ms$timing\nBericht teilen, danach schließen und für den nächsten Test erneut öffnen."
+                    shareButton.requestFocus()
                 }
             }
         }
@@ -288,8 +315,17 @@ class RootCaptionLabActivity : Activity() {
             startActivity(DiagnosticSharing(this).intent(file, "Untertitelkern – Versuchsbericht"))
         } catch (_: Exception) { status.append("\nBericht konnte nicht geteilt werden.") }
     }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) screen?.focusLost()
+    }
+    private fun releaseScreen() {
+        screen?.close()
+        screen = null
+    }
     private fun terminate(reason: String) {
         ensureProcess()
+        releaseScreen()
         if (busy) runCatching {
             // Independent marker: do not wait on a worker/guard lock in a hung native call.
             val stream = marker.startWrite()
@@ -302,10 +338,40 @@ class RootCaptionLabActivity : Activity() {
     override fun onBackPressed() = terminate("cancelled")
     override fun onDestroy() {
         main.removeCallbacks(timeout)
+        releaseScreen()
         // Native calls cannot be safely interrupted/released concurrently. Kill only this process.
         if (busy) terminate("cancelled")
         worker.shutdownNow(); sampler.shutdownNow()
         super.onDestroy()
     }
     companion object { private val started = java.util.concurrent.atomic.AtomicBoolean() }
+}
+
+/** The visible lab view alone requests an awake screen. No background wake lock or device setting.
+ * UI operations stay on the main thread. The worker reads counters only after the experiment. */
+internal class RootEnduranceScreen(private val view: View, private val now: () -> Long = SystemClock::elapsedRealtime) {
+    private val began = now()
+    private val previous = view.keepScreenOn
+    private var losses = 0
+    private var firstLossMs: Long? = null
+    init { view.keepScreenOn = true }
+    @Synchronized fun focusLost() {
+        if (losses++ == 0) firstLossMs = (now() - began).coerceAtLeast(0)
+    }
+    @Synchronized fun report(): JSONObject = JSONObject().put("keep_screen_on_requested", true)
+        .put("focus_losses", losses).put("first_focus_loss_ms", firstLossMs ?: JSONObject.NULL)
+    fun close() { view.keepScreenOn = previous }
+
+    companion object {
+        fun summary(report: JSONObject): String {
+            if (report.optString("mode") != LiveAudioValidationPolicy.PACED ||
+                report.optString("status") != "completed") return ""
+            val latency = report.optJSONObject("endurance_metrics")?.optJSONObject("media_end_to_result")
+            val p95 = latency?.optLong("p95_ms", -1L) ?: -1L
+            if (p95 < 0L) return "\nKeine gültige P95-Messung."
+            val limit = LiveAudioValidationPolicy.MEDIA_P95_LIMIT_MS
+            val message = if (p95 <= limit) "Zeitgrenze eingehalten" else "Zeitgrenze überschritten"
+            return "\nVom Sprachende bis zur Übersetzung (P95) $p95 ms\n$message (max. $limit ms)."
+        }
+    }
 }

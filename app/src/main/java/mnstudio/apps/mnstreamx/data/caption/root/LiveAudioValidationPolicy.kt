@@ -3,6 +3,7 @@ package mnstudio.apps.mnstreamx.data.caption.root
 /** Opt-in test, not a production qualification. Keep the 384 MiB RSS limit. */
 internal object LiveAudioValidationPolicy {
     const val DURATION_MS = 300_000L
+    const val MEDIA_P95_LIMIT_MS = 4_000L
     const val ARM_TTL_MS = 600_000L
     const val THREADS = 2
     const val RSS_LIMIT_KIB = 384 * 1024L
@@ -29,7 +30,8 @@ internal object LiveAudioValidationPolicy {
             e.accepted in 48..50 && e.rejected == e.attempts - e.accepted &&
             memoryWithinLimit(e.peakRss, e.hwm) && e.minAvailable > 96 * 1024 * 1024L &&
             e.probeFailures == 0L && e.rtf.isFinite() && e.rtf > 0 &&
-            if (paced) e.rtf <= 1.10 && e.p95MediaAgeMs != null && e.p95MediaAgeMs in 0L..4_000L && e.p95InputLagMs != null && e.p95InputLagMs in 0L..2_500L
+            if (paced) e.rtf <= 1.10 && e.p95MediaAgeMs != null && e.p95MediaAgeMs in 0L..MEDIA_P95_LIMIT_MS &&
+                e.p95InputLagMs != null && e.p95InputLagMs in 0L..2_500L
             else e.rtf <= 0.8
 
     fun memoryWithinLimit(peak: Long, hwm: Long): Boolean = peak in 1..RSS_LIMIT_KIB && hwm in peak..RSS_LIMIT_KIB

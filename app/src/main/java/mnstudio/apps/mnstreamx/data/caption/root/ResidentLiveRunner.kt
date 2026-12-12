@@ -77,13 +77,15 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                     attempt.stage(ResidentTrialStage.VERIFY)
                     DirectLabBundle.verify(source)
                     contextJob.ensureActive()
-                    var beforeStep: () -> Unit = { contextJob.ensureActive(); guard.check() }
+                    val steps = ResidentStepChecks(validation, { contextJob.ensureActive() }) { fresh ->
+                        guard.check(force = fresh)
+                    }
                     attempt.stage(ResidentTrialStage.TEXT_LOAD)
-                    RootResidentRuntime(root.resolve("shared-v1"), { beforeStep(); if (validation) guard.check(force = true) },
+                    RootResidentRuntime(root.resolve("shared-v1"), { steps.graph() },
                         intraOpThreads = if (validation) LiveAudioValidationPolicy.THREADS else 1,
                         verifyCheck = { if (validation) { contextJob.ensureActive(); guard.check() } }).use { resident ->
                         CompactCaptionVocabulary(root.resolve("shared-v1/vocab.bin"), 65001).use { vocabulary ->
-                            DirectLabEngine(source, resident, vocabulary) { _, _ -> beforeStep() }.use { engine ->
+                            DirectLabEngine(source, resident, vocabulary) { _, _ -> steps.token() }.use { engine ->
                                 resident.park(); attempt.stage(ResidentTrialStage.VOICE_LOAD)
                                 guard.check(160, projected = true)
                                 val folder = context.noBackupFilesDir.resolve("caption-models")
@@ -111,7 +113,7 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                                             ContinuousCaptionScheduler(dispatcher, { System.nanoTime() / 1_000_000 },
                                                 snapshot = attempt::metrics).run(input, speech,
                                                 ContinuousCaptionScheduler.Text { text, check ->
-                                                    beforeStep = { check(); guard.check() }
+                                                    steps.deadline = check
                                                     try {
                                                         check(); guard.check(if (validation) LiveAudioValidationPolicy.MT_RESERVE_MIB else 24, projected = true)
                                                         when (val outcome = RootTranslationAttempt.run { reject, deliver ->
@@ -127,8 +129,8 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
                                                                 ContinuousCaptionScheduler.Translation.Rejected(outcome.reason)
                                                         }
                                                     } finally {
+                                                        steps.deadline = null
                                                         resident.park()
-                                                        beforeStep = { contextJob.ensureActive(); guard.check() }
                                                     }
                                                 }, publish)
                                         }
@@ -191,5 +193,20 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
             if (serialHandoff && currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true)
                 (input as? ResidentValidationHandoff)?.requestSerialAfterValidation()
         }
+    }
+}
+
+/** Owned by setup, then the single MT worker. At a validation graph boundary the forced
+ * probe includes the routine checks. Never run a second probe immediately beforehand. */
+internal class ResidentStepChecks(private val validation: Boolean, private val active: () -> Unit,
+    private val probe: (Boolean) -> Unit) {
+    var deadline: (() -> Unit)? = null
+
+    fun graph() = checkStep(fresh = validation)
+    fun token() = checkStep(fresh = false)
+
+    private fun checkStep(fresh: Boolean) {
+        (deadline ?: active).invoke()
+        probe(fresh)
     }
 }

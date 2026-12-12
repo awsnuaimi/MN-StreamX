@@ -28,10 +28,18 @@ internal class RootCaptionExperiment(private val context: Context, private val s
     private val wavInput: (() -> InputStream)? = null) {
     private val work = DirectWorkProfile(cpuNanos = Debug::threadCpuTimeNanos)
     private val timings = RootLabWorkProfile(work)
-    private data class Pending(val segment: RootSpeechStream.Segment, val readyNanos: Long?, val readyMillis: Long)
+    private data class Pending(val segment: RootSpeechStream.Segment, val readyNanos: Long?, val readyMillis: Long,
+        val consumedUs: Long)
+    // Only the single translation worker contributes, from dequeue to result. These checks are
+    // already included in admission and translation durations, never add them to the total.
+    private var traceMtChecks = false
+    private var mtChecksMs = 0L
     private fun memoryCheck(stage: String, reserve: Long = 0, projected: Boolean = false,
         persist: Boolean = true, scope: Scope = Scope.SETUP_CHECK) = work.measure(scope) {
-        guard.check(stage, reserve, projected, persist)
+        if (scope == Scope.MT_CHECK && traceMtChecks) {
+            val began = clock()
+            try { guard.check(stage, reserve, projected, persist) } finally { mtChecksMs += clock() - began }
+        } else guard.check(stage, reserve, projected, persist)
     }
     private fun clock() = SystemClock.elapsedRealtime()
     private fun <T> await(future: Future<T>): T {
@@ -288,13 +296,16 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             }
             result("translation_outcome", "running")
             attemptProgress()
+            traceMtChecks = plan?.paced == true
             val worker = Executors.newSingleThreadExecutor()
             val future = worker.submit<Unit> {
                 try {
                     while (!done.get() || queue.isNotEmpty()) {
                         val pending = work.measure(Scope.MT_POLL_WAIT) { queue.poll(100, TimeUnit.MILLISECONDS) } ?: continue
                         work.elapsedFrom(Scope.MT_QUEUE_AGE, pending.readyNanos)
-                        metrics?.begin(pending.readyMillis, clock())
+                        val dequeuedAt = clock()
+                        metrics?.begin(pending.readyMillis, dequeuedAt)
+                        mtChecksMs = 0L
                         val segment = pending.segment
                         work.measure(Scope.MT_JOB) {
                             memoryCheck("translate-utterance", if (plan == null) 24 else RootEndurancePolicy.MT_RESERVE_MIB,
@@ -313,7 +324,9 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                             } } finally { intervals += translationStart to clock() }
                             capture?.outcome(segment, outcome)
                             metrics?.finish(pending.readyMillis, clock(), segment.endUs, audioStart,
-                                outcome is RootTranslationAttempt.Outcome.Accepted)
+                                outcome is RootTranslationAttempt.Outcome.Accepted,
+                                if (traceMtChecks) RootEnduranceMetrics.Stages(pending.consumedUs, dequeuedAt,
+                                    translationStart, mtChecksMs) else null)
                             synchronized(report) {
                                 when (outcome) {
                                     is RootTranslationAttempt.Outcome.Accepted -> {
@@ -348,7 +361,10 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                 result("speech_start_ms", began - timeline)
                 fun offer(segment: RootSpeechStream.Segment) {
                     capture?.offer(segment)
-                    val accepted = queue.offer(Pending(segment, work.mark(), clock()))
+                    // The fixture and WAV both start at zero. Capture the producer cursor before
+                    // enqueuing, as ASR can process more audio while MT is working.
+                    val consumedUs = stream.audioSamples * 1_000_000L / 16_000L
+                    val accepted = queue.offer(Pending(segment, work.mark(), clock(), consumedUs))
                     if (!accepted) dropped++
                     metrics?.offer(accepted, queue.size)
                 }
@@ -424,7 +440,7 @@ internal class RootCaptionExperiment(private val context: Context, private val s
                         mnstudio.apps.mnstreamx.data.caption.direct.DirectHybridPolicy.overlapMs(speechStart, speechEnd, it.first, it.second)
                     })
                     attemptProgress()
-                    metrics?.let { writeEnduranceMetrics(it.snapshot()) }
+                    metrics?.let { result("endurance_metrics", it.snapshot().toReport()) }
                     result("translation_outcome", when {
                         attempts == 0 -> "no_speech"
                         translated + rejected != attempts -> "interrupted"
@@ -437,17 +453,6 @@ internal class RootCaptionExperiment(private val context: Context, private val s
             // Rejections are the subject of this audit, including an all-rejected capture.
             if (capture == null && plan == null) RootTranslationAttempt.requireAccepted(attempts, translated)
         }
-    }
-    private fun writeEnduranceMetrics(value: RootEnduranceMetrics.Snapshot) = synchronized(report) {
-        fun distribution(d: RootEnduranceMetrics.Distribution) = JSONObject().put("n", d.count)
-            .put("p50_ms", d.p50 ?: JSONObject.NULL).put("p95_ms", d.p95 ?: JSONObject.NULL)
-            .put("max_ms", d.max ?: JSONObject.NULL)
-        report.put("endurance_metrics", JSONObject().put("offered", value.offered)
-            .put("completed", value.completed).put("queue_drops", value.dropped)
-            .put("sampled_queue_peak", value.queuePeak).put("queue_capacity", RootEndurancePolicy.QUEUE_CAPACITY)
-            .put("queue_age", distribution(value.queueAge)).put("endpoint_to_result", distribution(value.endpointLatency))
-            .put("media_end_to_result", distribution(value.mediaEndLatency)).put("input_lag", distribution(value.inputLag)))
-        Unit
     }
     private fun writeEnduranceAssessment(plan: RootEndurancePolicy.Plan) = synchronized(report) {
         val metrics = report.getJSONObject("endurance_metrics")
