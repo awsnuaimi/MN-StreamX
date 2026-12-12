@@ -717,4 +717,29 @@ class LiveRecoveryControllerTest {
         advanceTimeBy(40_000); runCurrent(); assertEquals(0, h.attempts)
         h.controller.close()
     }
+    @Test fun starvationCanShortenOneEstablishedWatchdogPerSelectionOnly() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        val early = mnstudio.apps.mnstreamx.domain.performance.LiveWatchdogBlocker.EARLY_REQUESTED
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(9_999); runCurrent(); assertFalse(h.controller.considerBufferStarvation(true) == early)
+        advanceTimeBy(1); runCurrent(); assertEquals(early, h.controller.considerBufferStarvation(true))
+        h.controller.playbackAdvanced()
+        advanceTimeBy(20_000); runCurrent(); assertEquals(0, h.timeouts)
+        h.controller.awaitingPlayback(); advanceTimeBy(10_000); runCurrent()
+        assertFalse(h.controller.considerBufferStarvation(true) == early)
+        h.controller.reset(); h.controller.playbackAdvanced(); h.controller.awaitingPlayback()
+        advanceTimeBy(10_000); runCurrent(); assertEquals(early, h.controller.considerBufferStarvation(true))
+        h.controller.close()
+    }
+
+    @Test fun starvationCannotBypassServerCooldownOrPermission() = runTest {
+        val h = Harness(this) { testScheduler.currentTime }
+        val early = mnstudio.apps.mnstreamx.domain.performance.LiveWatchdogBlocker.EARLY_REQUESTED
+        h.controller.networkChanged(wifi); h.controller.playbackAdvanced()
+        h.controller.error(true, retryAfterMs = 30_000)
+        advanceTimeBy(10_000); runCurrent(); assertFalse(h.controller.considerBufferStarvation(true) == early)
+        h.allowed = false; h.controller.playbackPermissionChanged()
+        advanceTimeBy(40_000); runCurrent(); assertEquals(0, h.attempts)
+        h.controller.close()
+    }
 }

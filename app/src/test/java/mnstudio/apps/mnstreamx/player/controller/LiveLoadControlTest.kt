@@ -297,4 +297,18 @@ class LiveLoadControlTest {
         assertTrue(loadControl.shouldStartPlayback(params(1_000)))
         assertFalse(loadControl.shouldContinueLoading(params(1_000)))
     }
+    @Test fun allocatorAuditTracksOneFirstLoadAndResetWithoutChangingBytePolicy() {
+        val audit = mnstudio.apps.mnstreamx.domain.performance.LiveAllocatorLifecycle()
+        val item = MediaItem.Builder().setUri("https://unit.test/live.ts")
+            .setTag(LiveBufferAttempt(Any(), false, allocatorLifecycle = audit)).build()
+        val timeline = SinglePeriodTimeline(30_000_000L, true, true, true, null, item)
+        val allocator = loadControl.allocator
+        repeat(LivePlaybackTuning.TARGET_BUFFER_BYTES / C.DEFAULT_BUFFER_SEGMENT_SIZE) { allocator.allocate() }
+        assertTrue(loadControl.shouldStartPlayback(attemptParams(timeline, 1_000, rebuffering = true)))
+        loadControl.shouldContinueLoading(attemptParams(timeline, 1_000))
+        loadControl.shouldContinueLoading(attemptParams(timeline, 1_000))
+        assertEquals(1, audit.snapshot().starts)
+        loadControl.onStopped(player)
+        assertEquals(1, audit.snapshot().resets)
+    }
 }

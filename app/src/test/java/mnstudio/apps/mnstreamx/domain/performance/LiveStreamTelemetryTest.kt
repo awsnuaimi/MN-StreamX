@@ -194,7 +194,10 @@ class LiveStreamTelemetryTest {
         val recorder = PerformanceRecorder { 0L }
         PerformanceStage.entries.filter { it != PerformanceStage.NAV_COMPOSE }.forEach { recorder.recordMillis(it, 600_000) }
         PerformanceScreen.entries.forEach { recorder.recordMillis(PerformanceStage.NAV_COMPOSE, 600_000, screen = it) }
-        val snapshot = diagnosticSnapshot().copy(liveHealth = List(8) { live.copy(preferences = LiveStabilityPreferences()) }, performance = recorder.snapshot(),
+        val snapshot = diagnosticSnapshot().copy(liveHealth = List(8) { live.copy(preferences = LiveStabilityPreferences(), runtimeRetryRequests = 1,
+                starvationQualifiedSamples = 100, starvationEarlyRequests = 1,
+                allocatorLifecycle = LiveAllocatorLifecycleSnapshot(starts = 100, resets = 99,
+                    firstLoadLastBytes = 1_000_000, afterLastBytes = 0), terminalIdleMs = 100_000) }, performance = recorder.snapshot(),
             liveSettings = LiveStabilityPreferences(LiveFormatPreferenceMode.PREFER_HLS, LiveBufferPreferenceMode.MAXIMUM, false, true),
             longLiveSelections = List(4) { LiveLongSelectionSummary(14_400_000, 14_380_000, 1, 1, 1, LiveStreamFormatHint.TS, 0) },
             runtimeFaults = List(8) { LiveRuntimeFault(1_800_000_000_000L, LiveRuntimeCause.ILLEGAL_STATE,
@@ -208,6 +211,14 @@ class LiveStreamTelemetryTest {
         try {
             CaptionDiagnosticJournal.clear()
             repeat(96) { CaptionDiagnosticJournal.record("CAPTION_LATENCY", 18_000, "a".repeat(64)) }
+            val totals = listOf("DIRECT_TOTAL", "DIRECT_LOSS_TOTAL", "DIRECT_AUDIO_TOTAL", "DIRECT_TIMING_TOTAL",
+                "DIRECT_INPUT_TOTAL", "DIRECT_COVERAGE_TOTAL", "DIRECT_VOSK_TOTAL", "DIRECT_WARM_TOTAL",
+                "DIRECT_TRIAL_TOTAL", "DIRECT_THREE_TOTAL", "DIRECT_FOUR_TOTAL", "DIRECT_SIX_TOTAL",
+                "DIRECT_DISCARD_TOTAL", "DIRECT_SIGNAL_TOTAL", "DIRECT_FRESH_TOTAL", "DIRECT_BUDGET_TOTAL",
+                "DIRECT_MT_OPEN_TOTAL", "DIRECT_MT_RUN_TOTAL", "DIRECT_MT_JVM_TOTAL", "DIRECT_VOCAB_TOTAL",
+                "DIRECT_SHARED_TOTAL", "DIRECT_THREADS_TOTAL", "DIRECT_THREAD_TIMING_TOTAL",
+                "RESIDENT_WORK_TOTAL", "RESIDENT_CUES_TOTAL", "RESIDENT_FLOW_TOTAL", "RESIDENT_AGE_TOTAL")
+            totals.forEach { CaptionDiagnosticJournal.record(it, 0, "a".repeat(96)) }
             for (lang in HomeLanguage.entries) {
                 val report = DiagnosticReport.build(snapshot, DiagnosticSource.XTREAM, null, emptyList(), events, lang)
                 for (marker in listOf("LIVE_FORMAT_CAPABILITIES", "LIVE_FORMAT_SELECTION", "LIVE_FORMAT_FALLBACK", "LIVE_FORMAT_MEMORY", "LIVE_STREAM_FORMAT", "LIVE_DATA_GAP", "LIVE_HTTP_HEADERS", "LIVE_ACTIVE_PLAY_TIME",
@@ -216,9 +227,13 @@ class LiveStreamTelemetryTest {
                     assertEquals("$lang: $marker", 8, Regex("$marker [|]").findAll(report).count())
                 }
                 assertEquals(96, Regex("CAPTION_LATENCY [|]").findAll(report).count())
+                totals.forEach { assertTrue("$lang: $it", report.contains("$it |")) }
                 assertTrue(report.contains("LIVE_FORMAT_HISTORY |"))
-                assertTrue("$lang: S8 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S8 | format_audit=true | storage_scan=true"))
+                assertTrue("$lang: S8.4 schema marker", report.contains("LIVE_STABILITY_SCHEMA | S8.4 | format_audit=true | storage_scan=true"))
                 assertEquals(8, Regex("LIVE_BUFFER_INTEGRITY_GUARD [|]").findAll(report).count())
+                for (marker in listOf("LIVE_SELECTION_TIME", "LIVE_RUNTIME_RECOVERY", "LIVE_ALLOCATOR_LIFECYCLE")) {
+                    assertEquals("$lang: $marker", 8, Regex("$marker [|]").findAll(report).count())
+                }
                 assertTrue(report.contains("APP_STORAGE_BREAKDOWN |"))
                 assertTrue(report.contains("APP_STORAGE_DETAILS |"))
                 assertTrue(report.contains("LIVE_STABILITY_SETTINGS | status=AVAILABLE | format=PREFER_HLS | buffer=MAXIMUM | fallback=false | reconnect=true"))

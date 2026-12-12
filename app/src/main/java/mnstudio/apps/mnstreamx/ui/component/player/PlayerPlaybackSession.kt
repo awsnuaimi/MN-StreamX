@@ -13,6 +13,7 @@ import mnstudio.apps.mnstreamx.domain.performance.HlsWindowSample
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ExoPlaybackException
 import mnstudio.apps.mnstreamx.domain.model.Channel
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPhase
 import mnstudio.apps.mnstreamx.domain.model.LiveRecoveryState
@@ -21,6 +22,7 @@ import mnstudio.apps.mnstreamx.player.controller.LiveBufferAttempt
 import mnstudio.apps.mnstreamx.player.controller.PlayerController
 import mnstudio.apps.mnstreamx.player.recovery.LiveRecoveryController
 import mnstudio.apps.mnstreamx.player.recovery.LiveRecoveryErrors
+import mnstudio.apps.mnstreamx.player.recovery.LiveRuntimeRetryBudget
 import mnstudio.apps.mnstreamx.player.recovery.PlaybackConnection
 import mnstudio.apps.mnstreamx.util.LoadTimings
 import mnstudio.apps.mnstreamx.domain.performance.PerformanceOutcome
@@ -36,6 +38,7 @@ import mnstudio.apps.mnstreamx.domain.performance.LiveStreamFormatHint
 import mnstudio.apps.mnstreamx.domain.performance.LiveReadStallPolicy
 import mnstudio.apps.mnstreamx.domain.performance.LiveFormatCapabilities
 import mnstudio.apps.mnstreamx.domain.performance.LiveBufferIntegrityGuard
+import mnstudio.apps.mnstreamx.domain.performance.LiveBufferStarvationGuard
 import mnstudio.apps.mnstreamx.domain.performance.LiveFormatReliability
 import mnstudio.apps.mnstreamx.domain.performance.LiveFormatAudit
 import mnstudio.apps.mnstreamx.domain.performance.LiveFormatBlock
@@ -100,6 +103,7 @@ internal class PlayerPlaybackSession(
     private fun publishFormat() { formatRun?.let { health?.formatSelection(it.snapshot()) } }
 
     private var retryToken = 0
+    private val runtimeRetryBudget = LiveRuntimeRetryBudget()
     private var generation = 0L
     private var started = false
     private var listener: Player.Listener? = null
@@ -176,6 +180,7 @@ internal class PlayerPlaybackSession(
         recovery.reset()
         health?.finish(); health = null
         channel = selected; retryToken = retry
+        runtimeRetryBudget.reset()
         playbackPreferences = controller.stabilityPreferences()
         val nextRoute = XtreamLiveRoute.parse(selected.streamUrl, selected.id)
         if (formatRoute?.accountKey != nextRoute?.accountKey) cancelCapabilityCheck()
@@ -309,6 +314,7 @@ internal class PlayerPlaybackSession(
         var bufferAttempt: LiveBufferAttempt? = null
         val hls = measurement.newHlsAttempt()
         val integrity = LiveBufferIntegrityGuard()
+        val starvation = LiveBufferStarvationGuard()
         var startupSeekPending = false
         measurement.setStreamFormat(streamFormat)
         var firstFrameRecorded = false
@@ -364,6 +370,10 @@ internal class PlayerPlaybackSession(
                     playbackAllowed && currentItem && stabilityConnection == StabilityConnection.VALIDATED,
                     firstProgressReported, position, rawBufferMs, buffering, created.isPlaying, loading, load, transport)
                 measurement.integritySample(integritySample)
+                val starved = starvation.sample(System.nanoTime() / 1_000_000L, streamFormat,
+                    playbackAllowed && currentItem && stabilityConnection == StabilityConnection.VALIDATED,
+                    firstProgressReported, position, rawBufferMs, buffering, created.isPlaying, loading, load, transport)
+                if (starved) measurement.starvationQualified()
                 if (playbackAllowed && currentItem && firstProgressReported) {
                     measurement.sampleBuffer(created.totalBufferedDuration, selectedBitrateKbps(created.currentTracks))
                 }
@@ -384,6 +394,9 @@ internal class PlayerPlaybackSession(
                                 rawBufferMs, System.nanoTime() / 1_000_000L, load, transport)
                             val result = if (blocker == LiveWatchdogBlocker.QUALIFIED) recovery.considerReadStall(true) else blocker
                             measurement.watchdogSample(result)
+                            if (starved && recovery.considerBufferStarvation(true) == LiveWatchdogBlocker.EARLY_REQUESTED) {
+                                starvation.accepted()
+                            }
                             if (integritySample.qualified) {
                                 val integrityResult = recovery.considerBufferIntegrity(true)
                                 if (integrityResult == LiveWatchdogBlocker.EARLY_REQUESTED) integrity.accepted()
@@ -501,7 +514,7 @@ internal class PlayerPlaybackSession(
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                if (isCurrent()) integrity.reset()
+                if (isCurrent()) { integrity.reset(); starvation.reset() }
                 if (isCurrent() && reason == Player.DISCONTINUITY_REASON_SEEK) {
                     if (startupSeekPending && !firstFrameRecorded && !firstProgressReported) {
                         startupSeekPending = false
@@ -523,7 +536,8 @@ internal class PlayerPlaybackSession(
         onBuffering(selected, showBuffering)
         if (showBuffering) health?.buffering()
         try {
-            val attempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished, decision, hls)
+            val attempt = LiveBufferAttempt(bufferSelection, automatic && recovery.playbackEstablished,
+                decision, hls, measurement.allocatorLifecycle)
             bufferAttempt = attempt
             auditLastStarted = streamFormat
             formatAudit.start(auditFrom, streamFormat, afterFormat.reason)
@@ -570,10 +584,21 @@ internal class PlayerPlaybackSession(
     private fun failed(error: PlaybackException, origin: LivePlaybackErrorOrigin = LivePlaybackErrorOrigin.PLAYER) {
         val current = player ?: return
         if (!started || !isSelected(channel)) return
+        val classified = LiveRecoveryErrors.classify(error, hasPlayedOrRetried = recovery.hasPlayedOrRetried)
+        val runtimeRetry = origin == LivePlaybackErrorOrigin.PLAYER && !classified.retryable &&
+            runtimeRetryBudget.claim(error.errorCode,
+                error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_UNEXPECTED,
+                error.cause, recovery.playbackEstablished, current.canPlayLive(),
+                stabilityConnection == StabilityConnection.VALIDATED, playbackPreferences.reconnect,
+                recovery.state.phase == LiveRecoveryPhase.NONE, classified.httpStatus)
         if (origin == LivePlaybackErrorOrigin.PLAYER) {
-            mnstudio.apps.mnstreamx.player.LiveRuntimeFaultRecorder.record(error, current)
+            mnstudio.apps.mnstreamx.player.LiveRuntimeFaultRecorder.record(error, current, runtimeRetry)
         }
-        val decision = LiveRecoveryErrors.classify(error, hasPlayedOrRetried = recovery.hasPlayedOrRetried)
+        // Use the existing single retry scheduler. retireAttempt stops the failed source;
+        // the next automatic attempt installs a fresh MediaSource on the same player.
+        // No decoder/allocator is forcibly released and no format change is requested by 1004.
+        val decision = if (runtimeRetry) classified.copy(retryable = true) else classified
+        if (runtimeRetry) health?.runtimeRetryRequested()
         if (decision.httpStatus in setOf(401, 403, 429)) cancelCapabilityCheck()
         val errorOrigin = if (origin == LivePlaybackErrorOrigin.PLAYER &&
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT

@@ -46,6 +46,7 @@ internal class LiveRecoveryController(
     private var suspectPending = false
     private var stableElapsed = false
     private var windowPriorityUsed = false
+    private var starvationRecoveryUsed = false
     var state = LiveRecoveryState()
         private set
     val hasPlayedOrRetried: Boolean get() = playbackEstablished || attempts > 0
@@ -61,6 +62,7 @@ internal class LiveRecoveryController(
         cancelTimers()
         attempts = 0
         windowPriorityUsed = false
+        starvationRecoveryUsed = false
         retryPending = false
         retryNotBeforeMs = 0
         pendingRetryAtMs = null
@@ -210,6 +212,15 @@ internal class LiveRecoveryController(
 
     fun considerBufferIntegrity(qualified: Boolean): LiveWatchdogBlocker =
         considerEstablishedStall(qualified, LiveRecoveryPolicyEvent.BUFFER_INTEGRITY_WATCHDOG)
+
+    /** At most one extra early deadline for allocator starvation per user selection.
+     * Same existing watchdog, permission, validated network, backoff and cooldown checks. */
+    fun considerBufferStarvation(qualified: Boolean): LiveWatchdogBlocker {
+        if (starvationRecoveryUsed) return LiveWatchdogBlocker.NOT_QUALIFIED
+        val result = considerEstablishedStall(qualified, LiveRecoveryPolicyEvent.BUFFER_STARVATION_WATCHDOG)
+        if (result == LiveWatchdogBlocker.EARLY_REQUESTED) starvationRecoveryUsed = true
+        return result
+    }
 
     private fun considerEstablishedStall(qualified: Boolean, event: LiveRecoveryPolicyEvent): LiveWatchdogBlocker {
         if (!qualified) return LiveWatchdogBlocker.NOT_QUALIFIED

@@ -28,7 +28,13 @@ data class LivePlaybackHealthSummary(
     val integrityQualifiedSamples: Int = 0,
     val integrityEarlyRequests: Int = 0,
     val formatOutputConfirmed: Boolean = false,
-    val preferences: LiveStabilityPreferences? = null
+    val preferences: LiveStabilityPreferences? = null,
+    val runtimeRetryRequests: Int = 0,
+    val starvationQualifiedSamples: Int = 0,
+    val starvationEarlyRequests: Int = 0,
+    val allocatorLifecycle: LiveAllocatorLifecycleSnapshot? = null,
+    val terminalIdleMs: Long = 0L,
+    val interruptionElapsedMs: Long = 0L
 )
 
 enum class LivePlaybackInterruptionOutcome { ACTIVE, RECOVERED, FAILED, STOPPED }
@@ -86,6 +92,23 @@ internal class LivePlaybackHealthSession(
     private var integrityQualifiedSamples = 0
     private var integrityEarlyRequests = 0
     private var formatOutputConfirmed = false
+    val allocatorLifecycle = LiveAllocatorLifecycle()
+    private var runtimeRetryRequests = 0
+    private var starvationQualifiedSamples = 0
+    private var starvationEarlyRequests = 0
+    private var terminalSince: Long? = null
+    private var terminalElapsedMs = 0L
+    private var interruptionElapsedMs = 0L
+
+    @Synchronized fun runtimeRetryRequested() {
+        if (endedAt == null) runtimeRetryRequests = (runtimeRetryRequests + 1).coerceAtMost(1_000_000)
+    }
+    @Synchronized fun starvationQualified() {
+        if (endedAt == null) starvationQualifiedSamples = (starvationQualifiedSamples + 1).coerceAtMost(1_000_000)
+    }
+    private fun terminalIdleAt(end: Long) = (terminalElapsedMs +
+        (terminalSince?.let { elapsed(it, end) } ?: 0L)).coerceAtMost(MAX_DURATION_MS)
+
 
     @Synchronized fun integritySample(sample: LiveBufferIntegrityGuard.Sample) {
         if (endedAt != null) return
@@ -128,6 +151,10 @@ internal class LivePlaybackHealthSession(
     private val recentInterruptions = ArrayDeque<LivePlaybackInterruption>()
 
     @Synchronized fun newTransferAttempt(): LiveTransferMeter {
+        if (endedAt == null) {
+            terminalElapsedMs = terminalIdleAt(nowMs())
+            terminalSince = null
+        }
         evidence.resetProgress()
         streamDetail.resetSample()
         return stability.newAttempt()
@@ -241,14 +268,18 @@ internal class LivePlaybackHealthSession(
         if (event == mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent.BUFFER_INTEGRITY_WATCHDOG) {
             integrityEarlyRequests = (integrityEarlyRequests + 1).coerceAtMost(1_000_000)
         }
+        if (event == mnstudio.apps.mnstreamx.domain.model.LiveRecoveryPolicyEvent.BUFFER_STARVATION_WATCHDOG) {
+            starvationEarlyRequests = (starvationEarlyRequests + 1).coerceAtMost(1_000_000)
+        }
         streamDetail.policy(event)
     }
 
     @Synchronized fun recoveryChanged(phase: LiveRecoveryPhase) {
         if (endedAt != null) return
         streamDetail.phase(phase)
-        if (!playbackConfirmed) return
         val at = nowMs()
+        if (phase == LiveRecoveryPhase.FAILED && terminalSince == null) terminalSince = at
+        if (!playbackConfirmed) return
         if (phase == LiveRecoveryPhase.WAITING_NETWORK) startInterruption(at, LivePlaybackInterruptionTrigger.NETWORK_WAIT)
         interruption?.let {
             val changed = it.phase != phase || (phase == LiveRecoveryPhase.CONNECTING && it.httpOpen)
@@ -345,7 +376,12 @@ internal class LivePlaybackHealthSession(
             formatDetail = formatDetail, watchdogBlockers = watchdogBlockers.toMap(),
             integrityCorrelatedOnsets = integrityCorrelatedOnsets, integrityCorrelationMaxMs = integrityCorrelationMaxMs,
             integrityQualifiedSamples = integrityQualifiedSamples, integrityEarlyRequests = integrityEarlyRequests,
-            formatOutputConfirmed = formatOutputConfirmed, preferences = preferences
+            formatOutputConfirmed = formatOutputConfirmed, preferences = preferences,
+            runtimeRetryRequests = runtimeRetryRequests, starvationQualifiedSamples = starvationQualifiedSamples,
+            starvationEarlyRequests = starvationEarlyRequests, allocatorLifecycle = allocatorLifecycle.snapshot(),
+            terminalIdleMs = terminalIdleAt(end), interruptionElapsedMs = (interruptionElapsedMs +
+                (interruption?.snapshot(end, LivePlaybackInterruptionOutcome.ACTIVE)?.durationMs ?: 0L))
+                .coerceAtMost(MAX_DURATION_MS)
         )
     }
 
@@ -362,6 +398,7 @@ internal class LivePlaybackHealthSession(
         val current = interruption ?: return
         interruption = null
         val summary = current.snapshot(at, outcome)
+        interruptionElapsedMs = (interruptionElapsedMs + summary.durationMs).coerceAtMost(MAX_DURATION_MS)
         evidence.end(summary)
         recentInterruptions.addFirst(summary)
         if (recentInterruptions.size > MAX_INTERRUPTION_DETAILS) recentInterruptions.removeLast()
@@ -468,7 +505,7 @@ internal class LivePlaybackHealthSession(
 /** Compact, non-identifying summary of an evicted finished long selection. */
 data class LiveLongSelectionSummary(val durationMs: Long, val validPlayMs: Long?,
     val interruptions: Int, val retries: Int, val errors: Int, val format: LiveStreamFormatHint?,
-    val suspectSamples: Int)
+    val suspectSamples: Int, val observedMs: Long? = null, val terminalIdleMs: Long = 0L)
 
 /** Fixed eight-session window plus four compact summaries of evicted long selections. */
 internal class LivePlaybackHealthRecorder(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
@@ -487,7 +524,8 @@ internal class LivePlaybackHealthRecorder(private val nowMs: () -> Long = { Syst
                 longSelections.addFirst(LiveLongSelectionSummary(evicted.durationMs,
                     evicted.stabilityEvidence?.validPlayMs, evicted.interruptionCount,
                     evicted.recoveryAttempts, evicted.playerErrors, evicted.streamDetail?.format,
-                    evicted.streamDetail?.suspiciousBufferSamples ?: 0))
+                    evicted.streamDetail?.suspiciousBufferSamples ?: 0, evicted.streamDetail?.observedMs,
+                    evicted.terminalIdleMs))
                 while (longSelections.size > LONG_LIMIT) longSelections.removeLast()
             }
         }

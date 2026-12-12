@@ -14,6 +14,7 @@ internal object PlaybackDiagnostics {
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode ?: status
         val issue = when {
             http != null -> DiagnosticIssue.HTTP
+            error.errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK -> DiagnosticIssue.PLAYBACK
             error.errorCode in setOf(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
                 PlaybackException.ERROR_CODE_DECODING_FAILED,PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
                 PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) -> DiagnosticIssue.DECODER

@@ -17,13 +17,13 @@ object DiagnosticReport {
         val text = DiagnosticText(language)
         // Take one caption snapshot even if the portable report needs fewer live incident details.
         val captionMeasurements = CaptionDiagnosticJournal.snapshot()
-        fun currentReport(detailLimit: Int, auditLimit: Int = 16) = buildString {
+        fun currentReport(detailLimit: Int, auditLimit: Int = 16, eventLimit: Int = DiagnosticJournal.LIMIT, compactNotes: Boolean = false) = buildString {
             appendLine("MN StreamX — ${text.title()}")
             appendLine(text.privacy());appendLine(text.sessionNote());appendLine()
             appendLine(text.device())
             DiagnosticSummary.rows(snapshot,text).forEach { (name,value) -> appendLine("$name: $value") }
             appendLine("${text.current()}: ${source.name}");appendLine()
-            appendLine("LIVE_STABILITY_SCHEMA | S8 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
+            appendLine("LIVE_STABILITY_SCHEMA | S8.4 | format_audit=${snapshot.formatAudit != null} | storage_scan=${snapshot.appStorage != null}")
             appendLine(text.text("S5.2: الارتباط الزمني ليس سبباً مثبتاً؛ الاستعادة المبكرة لا تغير قيم المخزن أو حدود التحميل.",
                 "S5.2: temporal correlation is not proof of cause; early recovery does not change buffer values or loading limits.",
                 "S5.2: Zeitlicher Zusammenhang ist kein Ursachennachweis; frühe Wiederherstellung ändert weder Pufferwerte noch Ladegrenzen."))
@@ -41,7 +41,7 @@ object DiagnosticReport {
             snapshot.runtimeFaults.take(LiveRuntimeFaults.LIMIT).forEach { fault ->
                 appendLine("LIVE_RUNTIME_CHECK | at=${fault.atMs.reportTime()} | code=1004 | cause=${fault.cause} | state=${fault.state}" +
                     " | buffer_ms=${fault.bufferedMs?.reportDuration() ?: "-"} | playing=${fault.playing} | loading=${fault.loading}" +
-                    " | video=${fault.videoSelected} | audio=${fault.audioSelected} | decoder_present=${fault.videoDecoderPresent} | codec=${fault.codec}")
+                    " | video=${fault.videoSelected} | audio=${fault.audioSelected} | decoder_present=${fault.videoDecoderPresent} | codec=${fault.codec} | site=${fault.site} | bounded_retry=${fault.boundedRetry}")
             }
             snapshot.appStorage?.let { storage ->
                 appendLine(text.text("S5.1: أحجام الملفات المنطقية الخاصة بالتطبيق؛ لا تشمل APK أو التخزين الخارجي، والنتيجة قد تكون جزئية.",
@@ -73,7 +73,7 @@ object DiagnosticReport {
             }
             snapshot.longLiveSelections.take(LivePlaybackHealthRecorder.LONG_LIMIT).forEach { old ->
                 appendLine("LIVE_LONG_SELECTION | duration_ms=${old.durationMs.reportDuration()} | valid_play_ms=${old.validPlayMs?.reportDuration() ?: "-"}" +
-                    " | interruptions=${old.interruptions} | retries=${old.retries} | errors=${old.errors} | format=${old.format ?: "-"} | suspect_n=${old.suspectSamples}")
+                    " | interruptions=${old.interruptions} | retries=${old.retries} | errors=${old.errors} | format=${old.format ?: "-"} | suspect_n=${old.suspectSamples} | observed_ms=${old.observedMs?.reportDuration() ?: "-"} | terminal_idle_ms=${old.terminalIdleMs.reportDuration()}")
             }
             snapshot.images?.let { images ->
                 appendLine(ImageDiagnosticReport.title(text));appendLine(ImageDiagnosticReport.note(text))
@@ -81,7 +81,11 @@ object DiagnosticReport {
                 appendLine()
             }
             if (snapshot.performance.isNotEmpty()) {
-                appendLine(PerformanceReport.title(language));appendLine(PerformanceReport.note(language))
+                appendLine(PerformanceReport.title(language))
+                if (!compactNotes) appendLine(PerformanceReport.note(language)) else appendLine(text.text(
+                    "قياسات محدودة لكل مسار؛ P50/P95 للنجاحات فقط. ACTIVITY_TO_HOME_WALL يشمل انتظار المستخدم؛ HOME_ENTRY_READY جاهزية Home في المقدمة لا زمن CPU. FIRST_FRAME للاختيار وLIVE_ATTEMPT_FIRST_FRAME للمحاولة. طلب XTREAM_CAPABILITY_CHECK لا يحمل الكتالوج. إشارات الإطار ليست إثبات عرض المحتوى.",
+                    "Bounded samples per path; p50/p95 are successes only. ACTIVITY_TO_HOME_WALL may include user wait; HOME_ENTRY_READY is foreground readiness, not CPU time. FIRST_FRAME is per selection, LIVE_ATTEMPT_FIRST_FRAME per attempt. XTREAM_CAPABILITY_CHECK excludes lists. Frame signals do not prove content displayed.",
+                    "Begrenzte Messwerte je Pfad; p50/p95 nur Erfolge. ACTIVITY_TO_HOME_WALL kann Benutzerwartezeit enthalten; HOME_ENTRY_READY misst Vordergrundbereitschaft, keine CPU-Zeit. FIRST_FRAME je Auswahl, LIVE_ATTEMPT_FIRST_FRAME je Versuch. XTREAM_CAPABILITY_CHECK ohne Listen. Frame-Signale belegen keine Inhaltsanzeige."))
                 PerformanceReport.rows(snapshot.performance).forEach { appendLine(it) };appendLine()
             }
             if (snapshot.liveHealth.isNotEmpty()) {
@@ -91,52 +95,57 @@ object DiagnosticReport {
                 appendLine(text.text("قياسات جلسة التطبيق فقط؛ ليست دليلًا على سبب انقطاع البث.",
                     "Process-local measurements; not proof of a stream outage cause.",
                     "Messwerte dieser App-Sitzung; keine Aussage zur Ursache eines Streamausfalls."))
-                appendLine(text.text(
-                    "التوقّفات بعد بدء التشغيل، والأحدث أولاً. عند تداخل انقطاع الشبكة مع مهلة الخادم، يُحتسب الوقت ضمن انتظار الشبكة. ينتهي فتح الاتصال عند أول استجابة HTTP ناجحة.",
-                    "Interruptions after playback begins, newest first. Network wait takes priority over overlapping server cooldown. Connecting ends at the first successful HTTP response.",
-                    "Unterbrechungen nach Wiedergabebeginn, neueste zuerst. Bei gleichzeitiger Netz- und Server-Wartezeit zählt die Netzwartezeit. Der Verbindungsaufbau endet mit der ersten erfolgreichen HTTP-Antwort."
-                ))
-                appendLine(text.text(
-                    "أول خطأ وآخر خطأين لكل توقّف. المحاولة 0 تسبق إعادة الاتصال. WATCHDOG مؤقّت داخل التطبيق، وNETWORK_TIMEOUT مهلة اتصال أو قراءة أبلغ عنها المشغّل.",
-                    "First and last two errors per interruption. Attempt 0 is before reconnecting. WATCHDOG is the app timer; NETWORK_TIMEOUT is a connection or read timeout reported by the player.",
-                    "Erster und letzte zwei Fehler je Unterbrechung. Versuch 0 liegt vor dem erneuten Verbindungsaufbau. WATCHDOG ist der App-Timer; NETWORK_TIMEOUT ist ein vom Player gemeldetes Verbindungs- oder Lesezeitlimit."
-                ))
-                appendLine(text.text(
-                    "OUTPUT_PROBE يؤكد 3 عينات خلال ثانيتين على الأقل؛ يبدأ Watchdog من أول اشتباه. BUFFER_LEVEL من وقت الوسائط. TRANSFER لآخر محاولة فقط ويشمل بيانات قوائم HLS؛ active_kbps ليس سعة الإنترنت. declared_kbps من المسارات المحددة إذا عُرفت؛ لا يُجمع عدد من جودات HLS البديلة.",
-                    "OUTPUT_PROBE confirms 3 consecutive misses spanning at least 2 s; watchdog starts at the first suspect. BUFFER_LEVEL is media time. TRANSFER is last attempt only, includes HLS playlists; active_kbps is not link capacity. declared_kbps is known selected-track bitrate, not a sum of adaptive alternatives.",
-                    "OUTPUT_PROBE bestätigt 3 aufeinanderfolgende Fehlmessungen über mindestens 2 s; Watchdog ab erster Fehlmessung. BUFFER_LEVEL ist Medienzeit. TRANSFER gilt nur für den letzten Versuch, inklusive HLS-Listen; active_kbps ist keine Netzkapazität. declared_kbps ist die bekannte Bitrate ausgewählter Spuren, ohne Summe adaptiver Alternativen."
-                ))
-                appendLine(text.text(
-                    "STABILITY S2 للمراقبة فقط: مدة التقدم على شبكة موثقة، Buffer منخفض عند بداية الانقطاع، إشارات منفصلة للاتصال والرفض؛ الدرجة تخص القناة وصيغة البث والتقاط صوت الترجمة، وليست حكمًا على السيرفر. provider_5xx_channels عدد قنوات مختلفة خلال 30 دقيقة؛ لا تُصدّر المعرّفات.",
-                    "STABILITY S2 observes only: validated-network progress, low buffer at incident onset, separate connection/access signals. Score is per channel, stream format and caption tap, not a server verdict. provider_5xx_channels counts distinct channels over 30 min; identifiers are never exported.",
-                    "STABILITY S2 beobachtet nur: Fortschritt bei validiertem Netz, niedriger Puffer beim Störungsbeginn, getrennte Netz-/Zugriffssignale. Wert je Kanal, Streamformat und Untertitel-Audioabgriff; kein Serverurteil. provider_5xx_channels zählt verschiedene Kanäle in 30 Min.; keine Kennungen im Bericht."
-                ))
-                appendLine(text.text(
-                    "S3: القيم الزمنية المطلوبة وليست ضماناً للمخزن الفعلي؛ هدف 24 MiB ليس سقف RAM صارماً. التراجع للملف العادي عند ضغط الموارد دون إعادة اتصال.",
-                    "S3: requested media-buffer targets, not guaranteed occupancy; 24 MiB is not a hard RAM cap. Resource pressure restores normal without reconnect.",
-                    "S3: angeforderte Pufferziele, keine garantierte Füllung; 24 MiB ist keine harte RAM-Grenze. Bei Ressourcenknappheit Normalprofil ohne Neuverbindung."
-                ))
-                appendLine(text.text(
-                    "S4.1: فجوات البيانات لآخر محاولة أثناء جسم استجابة نشط (≥2 ثانية) لا تعني توقف الشبكة؛ قد يتوقف القارئ طبيعياً. headers من بدء الطلب إلى أول رؤوس استجابة. FORMAT تخمين من الرابط. ALLOC عينات تخصيص LoadControl لا إجمالي RAM. ACTIVE وقت تقدم موضع التشغيل بين عينات متقاربة، لا عمر الجلسة. قياسات S4.1 للاستدلال فقط.",
-                    "S4.1: last-attempt body callback gaps (≥2 s), not proof of network stall; reads may pause normally. headers measures call start to first response headers. FORMAT is a URL hint. ALLOC samples LoadControl allocation, not total RAM. ACTIVE counts position progress between nearby samples, not selection age. S4.1 measurements are observational.",
-                    "S4.1: Datenlücken des letzten Versuchs (≥2 s) während aktiver Antwortkörper, kein Beweis für Netzstillstand; Lesepausen möglich. headers: Aufruf bis erste Antwortheader. FORMAT ist ein URL-Hinweis. ALLOC: LoadControl-Zuteilung, nicht gesamter RAM. ACTIVE: Positionsfortschritt zwischen nahen Messungen, nicht Sitzungsalter. S4.1-Messungen dienen der Beobachtung."
-                ))
-                appendLine(text.text(
-                    "S4.2: HLS مؤكدة من manifest عند توفره. الاحتياطي طلب موضع بداية فقط، لا ضمان للـ offset. فترات التحميل المرصودة لآخر محاولة لا تقيس زمن نشر المقاطع لدى الخادم.",
-                    "S4.2: HLS confirmed by manifest when available. Reserve is a startup seek request, not guaranteed offset. Last-attempt load intervals are not server segment publication time.",
-                    "S4.2: HLS durch Manifest bestätigt, falls verfügbar. Reserve ist ein Startpositionswunsch, kein garantierter Offset. Ladeintervalle des letzten Versuchs messen keine Segmentfreigabezeit des Servers."))
-                appendLine(text.text(
-                    "S4.3: window_distance مسافة داخل نافذة الوسائط وليست تأخر البث الحقيقي. after_headers لكل طلب HTTP مكتمل من آخر رؤوس حتى نهاية الطلب، لا يخص Playlist وحدها. window_priority طلب استعادة سريع محدود؛ لا يتجاوز رفض الوصول أو مهلة الخادم.",
-                    "S4.3: window_distance is relative to the media window, not real live latency. after_headers is last response headers to successful HTTP call end, across all calls, not playlist-only. window_priority is a bounded expedited retry request; server cooldown/access rules still apply.",
-                    "S4.3: window_distance ist Abstand im Medienfenster, keine echte Live-Latenz. after_headers: letzte Antwortheader bis erfolgreicher HTTP-Aufrufabschluss, alle Aufrufe, nicht nur Playlist. window_priority ist ein begrenzter schneller Neuversuch unter Beachtung der Serverwartezeit und Zugriffsregeln."))
-                appendLine(text.text(
-                    "S4.4: المدة فوق 120 ثانية مشكوك فيها؛ الأصل محفوظ، ولا تُصحّح طوابع الوسائط. read_wait يقيس استدعاء read لا الشبكة وحدها. الاستعادة المبكرة مشروطة بمخزن منخفض وطلب قراءة نشط وشبكة موثقة؛ بقية المهل ثابتة.",
-                    "S4.4: media durations over 120 s are suspect; raw values retained, timestamps not rewritten. Read waits measure read calls, not just network. Early recovery requires low buffer, pending read and validated network; other timeouts unchanged.",
-                    "S4.4: Medienzeiten über 120 s sind verdächtig; Rohwerte bleiben, Zeitstempel unverändert. Read-Wartezeit misst Leseaufrufe, nicht nur das Netz. Früher Watchdog nur bei niedrigem Puffer, offenem Leseaufruf und validiertem Netz; andere Fristen unverändert."))
-                appendLine(text.text(
-                    "S5: الصيغ المسموحة من استيراد XTREAM صريح؛ لا تبديل دون BOTH. learned_queued طلب حفظ لا ضمان كتابة. عند mixed لا يُدرّب S2 من الجلسة؛ المخزن والصيغة الحالية لآخر محاولة.",
-                    "S5: formats explicitly confirmed by XTREAM import; no fallback without BOTH. learned_queued is a write request, not disk confirmation. Mixed selections do not train S2; current format/profile refer to the latest attempt.",
-                    "S5: Formate durch XTREAM-Import explizit bestätigt; kein Wechsel ohne BOTH. learned_queued ist ein Speicherauftrag, keine Schreibbestätigung. Gemischte Auswahlen trainieren S2 nicht; aktuelles Format/Pufferprofil gelten für den letzten Versuch."))
+                if (!compactNotes) {
+                    appendLine(text.text(
+                        "التوقّفات بعد بدء التشغيل، والأحدث أولاً. عند تداخل انقطاع الشبكة مع مهلة الخادم، يُحتسب الوقت ضمن انتظار الشبكة. ينتهي فتح الاتصال عند أول استجابة HTTP ناجحة.",
+                        "Interruptions after playback begins, newest first. Network wait takes priority over overlapping server cooldown. Connecting ends at the first successful HTTP response.",
+                        "Unterbrechungen nach Wiedergabebeginn, neueste zuerst. Bei gleichzeitiger Netz- und Server-Wartezeit zählt die Netzwartezeit. Der Verbindungsaufbau endet mit der ersten erfolgreichen HTTP-Antwort."
+                    ))
+                    appendLine(text.text(
+                        "أول خطأ وآخر خطأين لكل توقّف. المحاولة 0 تسبق إعادة الاتصال. WATCHDOG مؤقّت داخل التطبيق، وNETWORK_TIMEOUT مهلة اتصال أو قراءة أبلغ عنها المشغّل.",
+                        "First and last two errors per interruption. Attempt 0 is before reconnecting. WATCHDOG is the app timer; NETWORK_TIMEOUT is a connection or read timeout reported by the player.",
+                        "Erster und letzte zwei Fehler je Unterbrechung. Versuch 0 liegt vor dem erneuten Verbindungsaufbau. WATCHDOG ist der App-Timer; NETWORK_TIMEOUT ist ein vom Player gemeldetes Verbindungs- oder Lesezeitlimit."
+                    ))
+                    appendLine(text.text(
+                        "OUTPUT_PROBE يؤكد 3 عينات خلال ثانيتين على الأقل؛ يبدأ Watchdog من أول اشتباه. BUFFER_LEVEL من وقت الوسائط. TRANSFER لآخر محاولة فقط ويشمل بيانات قوائم HLS؛ active_kbps ليس سعة الإنترنت. declared_kbps من المسارات المحددة إذا عُرفت؛ لا يُجمع عدد من جودات HLS البديلة.",
+                        "OUTPUT_PROBE confirms 3 consecutive misses spanning at least 2 s; watchdog starts at the first suspect. BUFFER_LEVEL is media time. TRANSFER is last attempt only, includes HLS playlists; active_kbps is not link capacity. declared_kbps is known selected-track bitrate, not a sum of adaptive alternatives.",
+                        "OUTPUT_PROBE bestätigt 3 aufeinanderfolgende Fehlmessungen über mindestens 2 s; Watchdog ab erster Fehlmessung. BUFFER_LEVEL ist Medienzeit. TRANSFER gilt nur für den letzten Versuch, inklusive HLS-Listen; active_kbps ist keine Netzkapazität. declared_kbps ist die bekannte Bitrate ausgewählter Spuren, ohne Summe adaptiver Alternativen."
+                    ))
+                    appendLine(text.text(
+                        "STABILITY S2 للمراقبة فقط: مدة التقدم على شبكة موثقة، Buffer منخفض عند بداية الانقطاع، إشارات منفصلة للاتصال والرفض؛ الدرجة تخص القناة وصيغة البث والتقاط صوت الترجمة، وليست حكمًا على السيرفر. provider_5xx_channels عدد قنوات مختلفة خلال 30 دقيقة؛ لا تُصدّر المعرّفات.",
+                        "STABILITY S2 observes only: validated-network progress, low buffer at incident onset, separate connection/access signals. Score is per channel, stream format and caption tap, not a server verdict. provider_5xx_channels counts distinct channels over 30 min; identifiers are never exported.",
+                        "STABILITY S2 beobachtet nur: Fortschritt bei validiertem Netz, niedriger Puffer beim Störungsbeginn, getrennte Netz-/Zugriffssignale. Wert je Kanal, Streamformat und Untertitel-Audioabgriff; kein Serverurteil. provider_5xx_channels zählt verschiedene Kanäle in 30 Min.; keine Kennungen im Bericht."
+                    ))
+                    appendLine(text.text(
+                        "S3: القيم الزمنية المطلوبة وليست ضماناً للمخزن الفعلي؛ هدف 24 MiB ليس سقف RAM صارماً. التراجع للملف العادي عند ضغط الموارد دون إعادة اتصال.",
+                        "S3: requested media-buffer targets, not guaranteed occupancy; 24 MiB is not a hard RAM cap. Resource pressure restores normal without reconnect.",
+                        "S3: angeforderte Pufferziele, keine garantierte Füllung; 24 MiB ist keine harte RAM-Grenze. Bei Ressourcenknappheit Normalprofil ohne Neuverbindung."
+                    ))
+                    appendLine(text.text(
+                        "S4.1: فجوات البيانات لآخر محاولة أثناء جسم استجابة نشط (≥2 ثانية) لا تعني توقف الشبكة؛ قد يتوقف القارئ طبيعياً. headers من بدء الطلب إلى أول رؤوس استجابة. FORMAT تخمين من الرابط. ALLOC عينات تخصيص LoadControl لا إجمالي RAM. ACTIVE وقت تقدم موضع التشغيل بين عينات متقاربة، لا عمر الجلسة. قياسات S4.1 للاستدلال فقط.",
+                        "S4.1: last-attempt body callback gaps (≥2 s), not proof of network stall; reads may pause normally. headers measures call start to first response headers. FORMAT is a URL hint. ALLOC samples LoadControl allocation, not total RAM. ACTIVE counts position progress between nearby samples, not selection age. S4.1 measurements are observational.",
+                        "S4.1: Datenlücken des letzten Versuchs (≥2 s) während aktiver Antwortkörper, kein Beweis für Netzstillstand; Lesepausen möglich. headers: Aufruf bis erste Antwortheader. FORMAT ist ein URL-Hinweis. ALLOC: LoadControl-Zuteilung, nicht gesamter RAM. ACTIVE: Positionsfortschritt zwischen nahen Messungen, nicht Sitzungsalter. S4.1-Messungen dienen der Beobachtung."
+                    ))
+                    appendLine(text.text(
+                        "S4.2: HLS مؤكدة من manifest عند توفره. الاحتياطي طلب موضع بداية فقط، لا ضمان للـ offset. فترات التحميل المرصودة لآخر محاولة لا تقيس زمن نشر المقاطع لدى الخادم.",
+                        "S4.2: HLS confirmed by manifest when available. Reserve is a startup seek request, not guaranteed offset. Last-attempt load intervals are not server segment publication time.",
+                        "S4.2: HLS durch Manifest bestätigt, falls verfügbar. Reserve ist ein Startpositionswunsch, kein garantierter Offset. Ladeintervalle des letzten Versuchs messen keine Segmentfreigabezeit des Servers."))
+                    appendLine(text.text(
+                        "S4.3: window_distance مسافة داخل نافذة الوسائط وليست تأخر البث الحقيقي. after_headers لكل طلب HTTP مكتمل من آخر رؤوس حتى نهاية الطلب، لا يخص Playlist وحدها. window_priority طلب استعادة سريع محدود؛ لا يتجاوز رفض الوصول أو مهلة الخادم.",
+                        "S4.3: window_distance is relative to the media window, not real live latency. after_headers is last response headers to successful HTTP call end, across all calls, not playlist-only. window_priority is a bounded expedited retry request; server cooldown/access rules still apply.",
+                        "S4.3: window_distance ist Abstand im Medienfenster, keine echte Live-Latenz. after_headers: letzte Antwortheader bis erfolgreicher HTTP-Aufrufabschluss, alle Aufrufe, nicht nur Playlist. window_priority ist ein begrenzter schneller Neuversuch unter Beachtung der Serverwartezeit und Zugriffsregeln."))
+                    appendLine(text.text(
+                        "S4.4: المدة فوق 120 ثانية مشكوك فيها؛ الأصل محفوظ، ولا تُصحّح طوابع الوسائط. read_wait يقيس استدعاء read لا الشبكة وحدها. الاستعادة المبكرة مشروطة بمخزن منخفض وطلب قراءة نشط وشبكة موثقة؛ بقية المهل ثابتة.",
+                        "S4.4: media durations over 120 s are suspect; raw values retained, timestamps not rewritten. Read waits measure read calls, not just network. Early recovery requires low buffer, pending read and validated network; other timeouts unchanged.",
+                        "S4.4: Medienzeiten über 120 s sind verdächtig; Rohwerte bleiben, Zeitstempel unverändert. Read-Wartezeit misst Leseaufrufe, nicht nur das Netz. Früher Watchdog nur bei niedrigem Puffer, offenem Leseaufruf und validiertem Netz; andere Fristen unverändert."))
+                    appendLine(text.text(
+                        "S5: الصيغ المسموحة من استيراد XTREAM صريح؛ لا تبديل دون BOTH. learned_queued طلب حفظ لا ضمان كتابة. عند mixed لا يُدرّب S2 من الجلسة؛ المخزن والصيغة الحالية لآخر محاولة.",
+                        "S5: formats explicitly confirmed by XTREAM import; no fallback without BOTH. learned_queued is a write request, not disk confirmation. Mixed selections do not train S2; current format/profile refer to the latest attempt.",
+                        "S5: Formate durch XTREAM-Import explizit bestätigt; kein Wechsel ohne BOTH. learned_queued ist ein Speicherauftrag, keine Schreibbestätigung. Gemischte Auswahlen trainieren S2 nicht; aktuelles Format/Pufferprofil gelten für den letzten Versuch."))
+                } else appendLine(text.text(
+                    "REPORT_NOTES_COMPACT: اختُصرت الشروح للحفاظ على القياسات. الانقطاعات بعد تقدم التشغيل؛ الأول وآخر خطأين؛ WATCHDOG مؤقت التطبيق. فجوات HTTP والقراءة لا تثبت توقف الشبكة. 24 MiB هدف تخصيص وليس سقف RAM؛ المخزن وقت وسائط، والقيم فوق 120 ثانية مشكوك فيها. TRANSFER لآخر محاولة وليس سعة الإنترنت. S2 ليس حكمًا على المزود؛ HLS window_distance ليست التأخر الحقيقي. لا تبديل دون BOTH، وlearned_queued ليس إثبات الكتابة. الاستعادة لا تتجاوز إذن التشغيل أو مهلة الخادم.",
+                    "REPORT_NOTES_COMPACT: explanations shortened to preserve measurements. Interruptions follow confirmed output; first/last two errors; WATCHDOG is app timer. HTTP/read gaps do not prove network stalls. 24 MiB is an allocation target, not a RAM cap; buffer is media time, >120 s suspect. TRANSFER is last attempt, not link capacity. S2 is not a provider verdict; HLS window_distance is not live latency. No switch without BOTH; learned_queued is not disk confirmation. Recovery respects permission and server cooldown.",
+                    "REPORT_NOTES_COMPACT: Erläuterungen gekürzt, Messwerte bleiben erhalten. Unterbrechungen nach bestätigtem Fortschritt; erster/letzte zwei Fehler; WATCHDOG ist App-Timer. HTTP-/Leselücken belegen keinen Netzausfall. 24 MiB ist Zuteilungsziel, keine RAM-Grenze; Puffer ist Medienzeit, >120 s verdächtig. TRANSFER letzter Versuch, keine Netzkapazität. S2 kein Anbieterurteil; HLS window_distance keine Live-Latenz. Kein Wechsel ohne BOTH; learned_queued ist keine Schreibbestätigung. Zugriff und Serverwartezeit bleiben geschützt."))
                 if (detailLimit < LivePlaybackHealthSession.MAX_INTERRUPTION_DETAILS) {
                     appendLine(text.text(
                         "اختُصرت تفاصيل الانقطاعات الأقدم لكل جلسة لملاءمة حجم التقرير؛ الملخصات وقياسات الترجمة محفوظة.",
@@ -144,6 +153,10 @@ object DiagnosticReport {
                         "Ältere Störungsdetails je Auswahl wurden für die Berichtsgröße gekürzt; Zusammenfassungen und Untertitelmesswerte bleiben erhalten."
                     ))
                 }
+                appendLine(text.text(
+                    "S8.4: الاستعادة الخاصة بـ1004 مرة واحدة لكل اختيار؛ نوع موضع الاستثناء ليس إثباتاً للسبب. حماية TS لا ترفع هدف الذاكرة. أزمنة المراقبة والانقطاع قد تتداخل؛ الزمن غير المرصود ليس انقطاعاً مثبتاً. تخصيص الذاكرة بعد reset لقطة لا إثبات تسريب.",
+                    "S8.4: one special 1004 retry per selection; throw-site category is not proof of cause. TS guard does not raise the byte target. Observed and interruption time may overlap; unobserved time is not proven outage. Post-reset allocation is a snapshot, not proof of a leak.",
+                    "S8.4: ein Sonderversuch bei 1004 je Auswahl; Fehlerort-Kategorie ist kein Ursachennachweis. TS-Schutz erhöht das Byteziel nicht. Beobachtungs- und Unterbrechungszeit können sich überschneiden; unbeobachtete Zeit ist kein belegter Ausfall. Zuteilung nach Reset ist eine Momentaufnahme, kein Lecknachweis."))
                 snapshot.liveHealth.take(LivePlaybackHealthRecorder.LIMIT).forEachIndexed { index, item ->
                     val firstFrame = item.firstFrameMs?.coerceIn(0, 604_800_000)?.toString() ?: "-"
                     appendLine("#${index + 1} | duration=${item.durationMs.coerceIn(0, 604_800_000)} ms" +
@@ -153,6 +166,18 @@ object DiagnosticReport {
                         " | retries=${item.recoveryAttempts.coerceIn(0, 1_000_000)}" +
                         " | errors=${item.playerErrors.coerceIn(0, 1_000_000)} | finished=${item.finished}" +
                         " | interruptions=${item.interruptionCount.coerceIn(0, 1_000_000)}")
+                    if (item.streamDetail != null || item.terminalIdleMs > 0L || item.interruptionElapsedMs > 0L) {
+                        val observed = item.streamDetail?.observedMs?.reportDuration() ?: 0L
+                        val terminal = item.terminalIdleMs.reportDuration()
+                        val other = (item.durationMs.reportDuration() - observed - terminal).coerceAtLeast(0L)
+                        appendLine("  LIVE_SELECTION_TIME | wall_ms=${item.durationMs.reportDuration()} | observed_ms=$observed | progress_ms=${item.streamDetail?.progressMs?.reportDuration() ?: 0L} | valid_output_ms=${item.stabilityEvidence?.validPlayMs?.reportDuration() ?: "-"} | interruption_ms=${item.interruptionElapsedMs.reportDuration()} | terminal_idle_ms=$terminal | other_unobserved_ms=$other")
+                    }
+                    if (item.runtimeRetryRequests > 0 || item.starvationQualifiedSamples > 0 || item.starvationEarlyRequests > 0) {
+                        appendLine("  LIVE_RUNTIME_RECOVERY | requested=${item.runtimeRetryRequests} | starvation_qualified=${item.starvationQualifiedSamples} | starvation_early=${item.starvationEarlyRequests}")
+                    }
+                    item.allocatorLifecycle?.takeIf { it.starts > 0 || it.resets > 0 }?.let { a ->
+                        appendLine("  LIVE_ALLOCATOR_LIFECYCLE | starts=${a.starts} | first_last=${a.firstLoadLastBytes ?: "-"} | first_max=${a.firstLoadMaxBytes ?: "-"} | resets=${a.resets} | before_last=${a.beforeLastBytes ?: "-"} | after_last=${a.afterLastBytes ?: "-"} | after_max=${a.afterMaxBytes ?: "-"} | after_nonzero=${a.afterNonzero}")
+                    }
                     item.preferences?.let { settings ->
                         appendLine("  LIVE_SELECTION_SETTINGS | format=${settings.format} | buffer=${settings.buffer} | fallback=${settings.canFallback} | reconnect=${settings.reconnect}")
                     }
@@ -239,7 +264,9 @@ object DiagnosticReport {
             }
             if (checks.isEmpty()) appendLine(text.idle())
             appendLine(text.categoryNote());appendLine();appendLine(text.events())
-            events.take(DiagnosticJournal.LIMIT).forEach { event ->
+            val retainedEvents = events.size.coerceAtMost(DiagnosticJournal.LIMIT)
+            if (retainedEvents > eventLimit) appendLine("SESSION_EVENTS_SHOWN | retained=$retainedEvents | shown=$eventLimit")
+            events.take(eventLimit).forEach { event ->
                 val scope = when { event.sourceKey == null -> text.app();event.sourceKey == active -> text.current();else -> text.other() }
                 val time = event.timeMs.reportTime()
                 appendLine("$time | $scope | ${text.area(event.area)} | ${text.issue(event.issue)} | ${DiagnosticSummary.technical(event)}")
@@ -254,6 +281,12 @@ object DiagnosticReport {
         for (limit in listOf(8, 4, 0)) {
             if (result.utf8Size() <= MAX_BYTES) break
             result = currentReport(0, limit)
+        }
+        // Keep all measured rows when possible: shorten prose before dropping older events.
+        if (result.utf8Size() > MAX_BYTES) result = currentReport(0, 0, compactNotes = true)
+        for (limit in listOf(32, 16, 8, 0)) {
+            if (result.utf8Size() <= MAX_BYTES) break
+            result = currentReport(0, 0, limit, compactNotes = true)
         }
         val availableBytes = MAX_BYTES - result.utf8Size()
         if (availableBytes < 0) {

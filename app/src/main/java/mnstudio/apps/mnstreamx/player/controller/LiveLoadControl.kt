@@ -15,10 +15,18 @@ import mnstudio.apps.mnstreamx.domain.performance.LiveBufferProfile
 import mnstudio.apps.mnstreamx.domain.performance.LiveLoadObservation
 import mnstudio.apps.mnstreamx.domain.performance.LiveTimelineIntegrity
 import mnstudio.apps.mnstreamx.domain.performance.HlsLiveEdgeTelemetry
+import mnstudio.apps.mnstreamx.domain.performance.LiveAllocatorLifecycle
 
 /** The selection key is shared only by media items created for the same channel selection. */
 internal class LiveBufferAttempt(val selection: Any, val afterInterruption: Boolean,
-    val decision: AdaptiveBufferDecision? = null, val hls: HlsLiveEdgeTelemetry? = null) {
+    val decision: AdaptiveBufferDecision? = null, val hls: HlsLiveEdgeTelemetry? = null,
+    val allocatorLifecycle: LiveAllocatorLifecycle? = null) {
+    private var firstLoadRecorded = false
+    fun firstLoad(bytes: Int) {
+        if (firstLoadRecorded) return
+        firstLoadRecorded = true
+        allocatorLifecycle?.firstLoad(bytes)
+    }
     fun profile() = decision?.profile() ?: LiveBufferProfile.NORMAL
 
     @Volatile private var observation: LiveLoadObservation? = null
@@ -65,21 +73,34 @@ internal class LiveLoadControl(
     private var loadingAttempt: LiveBufferAttempt? = null
     private var loadingProfile = LiveBufferProfile.NORMAL
     private var adaptiveLoading = false
+    private var lifecycleAttempt: LiveBufferAttempt? = null
 
     override fun onPrepared(playerId: PlayerId) {
+        val previous = lifecycleAttempt
+        lifecycleAttempt = null
+        val before = allocator.totalBytesAllocated
         resetAttempt()
         super.onPrepared(playerId)
+        previous?.allocatorLifecycle?.reset(before, allocator.totalBytesAllocated)
     }
 
     override fun onStopped(playerId: PlayerId) {
+        val previous = lifecycleAttempt
+        lifecycleAttempt = null
+        val before = allocator.totalBytesAllocated
         resetAttempt()
         super.onStopped(playerId)
+        previous?.allocatorLifecycle?.reset(before, allocator.totalBytesAllocated)
     }
 
     override fun onReleased(playerId: PlayerId) {
+        val previous = lifecycleAttempt
+        lifecycleAttempt = null
+        val before = allocator.totalBytesAllocated
         bufferAttempt = null
         resetAttempt()
         super.onReleased(playerId)
+        previous?.allocatorLifecycle?.reset(before, allocator.totalBytesAllocated)
     }
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
@@ -95,6 +116,10 @@ internal class LiveLoadControl(
             adaptiveLoading = normalLoading
         }
         val bytes = allocator.totalBytesAllocated
+        if (attempt != null) {
+            lifecycleAttempt = attempt
+            attempt.firstLoad(bytes)
+        }
         val result = if (profile == LiveBufferProfile.NORMAL) normalLoading else {
             adaptiveLoading = AdaptiveBufferLoading.shouldLoad(parameters.bufferedDurationUs,
                 parameters.playbackSpeed, bytes, LivePlaybackTuning.TARGET_BUFFER_BYTES,
