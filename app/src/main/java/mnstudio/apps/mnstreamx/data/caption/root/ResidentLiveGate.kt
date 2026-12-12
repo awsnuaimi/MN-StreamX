@@ -10,6 +10,7 @@ import mnstudio.apps.mnstreamx.domain.model.CaptionLanguage
 import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
 import mnstudio.apps.mnstreamx.domain.model.TranslationBackend
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -21,13 +22,24 @@ internal class ResidentLiveGate(private val root: File, private val buildCode: L
     private val flag get() = root.resolve("resident-live-v1.flag")
     private val token = "resident-live-v1:${DirectLabPolicy.REVISION}"
     private val validationPrefix = "resident-validation-v1:${DirectLabPolicy.REVISION}:$buildCode:"
-    fun validationArmed(): Boolean = runCatching {
+    fun validationArmed(): Boolean = validationArmedAt() != null
+    fun validationArmedAt(): Long? = runCatching {
         require(buildCode > 0 && flag.length() in 1..128)
         val value = flag.readText(Charsets.US_ASCII)
         require(value.startsWith(validationPrefix))
         val at = value.removePrefix(validationPrefix).toLong()
-        LiveAudioValidationPolicy.validArm(at, System.currentTimeMillis())
-    }.getOrDefault(false)
+        at.takeIf { LiveAudioValidationPolicy.validArm(it, System.currentTimeMillis()) }
+    }.getOrNull()
+
+    // Activity and speech service can be in separate processes. Never delete a replacement
+    // arm between comparing the timestamp and consuming the one-shot flag.
+    private inline fun <T> updateFlag(change: () -> T): T {
+        check(root.isDirectory || root.mkdirs() || root.isDirectory)
+        return RandomAccessFile(root.resolve("resident-live-v1.lock"), "rw").use { file ->
+            val lock = checkNotNull(file.channel.tryLock()) { "live-trial-busy" }
+            try { change() } finally { lock.release() }
+        }
+    }
     fun validationIssue(checkActive: () -> Unit = {}) = LiveAudioValidationEvidence(root, buildCode).issue(checkActive)
     fun enabled(settings: CaptionSettings): Boolean =
         settings.translationBackend == TranslationBackend.OFFLINE_POLISH_VOSK &&
@@ -87,7 +99,7 @@ internal class ResidentLiveGate(private val root: File, private val buildCode: L
 
     fun enable() = arm(issue(), token)
     fun enableValidation() = arm(validationIssue(), validationPrefix + System.currentTimeMillis())
-    private fun arm(refusal: ResidentActivationReason, activationToken: String) {
+    private fun arm(refusal: ResidentActivationReason, activationToken: String) = updateFlag {
         if (refusal != ResidentActivationReason.NONE) {
             // A refused request must not leave an earlier one-shot activation armed.
             check(!flag.exists() || flag.delete()) { "cannot-disable-live-trial" }
@@ -107,16 +119,21 @@ internal class ResidentLiveGate(private val root: File, private val buildCode: L
         } finally { pending.delete() }
     }
     /** Consume before opening native owners. A native crash cannot leave an auto-restart loop armed. */
-    fun consume(validation: Boolean = false) {
-        check(if (validation) validationArmed() else flag.length() in 1..128 && flag.readText(Charsets.US_ASCII) == token) {
+    fun consume(validation: Boolean = false, expectedArmMs: Long? = if (validation) validationArmedAt() else null) = updateFlag {
+        check(if (validation) expectedArmMs != null && validationArmedAt() == expectedArmMs
+            else expectedArmMs == null && flag.length() in 1..128 && flag.readText(Charsets.US_ASCII) == token) {
             "live-trial-not-enabled"
         }
         Files.delete(flag.toPath())
         // The activation flag, not the optional diagnostic receipt, controls execution.
         runCatching { record(ResidentActivationState.CONSUMED) }
+        Unit
     }
-    fun disable() {
+    fun disable(legacyOnly: Boolean = false) = updateFlag {
+        if (legacyOnly && !(flag.length() in 1..128 && flag.readText(Charsets.US_ASCII) == token))
+            return@updateFlag
         check(!flag.exists() || flag.delete()) { "cannot-disable-live-trial" }
         runCatching { record(ResidentActivationState.DISABLED) }
+        Unit
     }
 }

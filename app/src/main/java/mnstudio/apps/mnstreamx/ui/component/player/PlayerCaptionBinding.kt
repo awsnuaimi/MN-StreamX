@@ -13,6 +13,19 @@ import mnstudio.apps.mnstreamx.domain.caption.CaptionStopOrigin
 import mnstudio.apps.mnstreamx.player.caption.*
 import mnstudio.apps.mnstreamx.viewmodel.CaptionViewModel
 
+/** Compare only within this composition. No identifiers or player references enter the report. */
+internal class CaptionBindingIdentity(private val player: Any?, private val audio: Any?,
+    private val channelId: String?, private val lifecycle: Any, private val model: Any) {
+    fun stopOrigin(next: CaptionBindingIdentity): CaptionStopOrigin = when {
+        channelId != next.channelId -> CaptionStopOrigin.BINDING_CHANNEL_CHANGED
+        player !== next.player -> CaptionStopOrigin.BINDING_PLAYER_CHANGED
+        audio !== next.audio -> CaptionStopOrigin.BINDING_AUDIO_CHANGED
+        lifecycle !== next.lifecycle -> CaptionStopOrigin.BINDING_LIFECYCLE_CHANGED
+        model !== next.model -> CaptionStopOrigin.BINDING_MODEL_CHANGED
+        else -> CaptionStopOrigin.BINDING_DISPOSED
+    }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?, channelId: String?,
@@ -36,7 +49,11 @@ internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?,
     })
     // Epoch changes update the key directly. Recreating the listener used to bind null first,
     // cancelling native initialization even when the channel/player had not changed.
-    DisposableEffect(player, audio, channelId, lifecycle, model) {
+    val identity = remember(player, audio, channelId, lifecycle, model) {
+        CaptionBindingIdentity(player, audio, channelId, lifecycle, model)
+    }
+    val currentIdentity by rememberUpdatedState(identity)
+    DisposableEffect(identity) {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = sync()
         }
@@ -44,7 +61,7 @@ internal fun rememberCaptionBinding(player: ExoPlayer?, audio: CaptionAudioTap?,
         player?.addListener(listener); lifecycle.addObserver(observer); sync()
         onDispose {
             player?.removeListener(listener); lifecycle.removeObserver(observer)
-            model.bind(null, null, CaptionStopOrigin.BINDING_DISPOSED)
+            model.bind(null, null, identity.stopOrigin(currentIdentity))
         }
     }
     LaunchedEffect(player, audio, channelId, epoch, languageRevision, lifecycle, model) { sync() }

@@ -6,6 +6,8 @@ import mnstudio.apps.mnstreamx.domain.model.CaptionSettings
 /** Service-only handoff. A retry opens a new feed after the previous worker has joined. */
 interface ResidentValidationHandoff {
     val allowResidentTrial: Boolean
+    /** Only the explicitly started, audio-checked request carries the Test 26 timestamp. */
+    val validationArmMs: Long? get() = null
     fun requestSerialAfterValidation()
 }
 

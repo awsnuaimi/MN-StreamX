@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import mnstudio.apps.mnstreamx.BuildConfig
+import mnstudio.apps.mnstreamx.data.caption.root.ResidentLiveGate
 import mnstudio.apps.mnstreamx.data.caption.CaptionDeviceInfo
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCheckpoint
 import mnstudio.apps.mnstreamx.data.caption.CaptionNativeCrashFiles
@@ -41,7 +43,7 @@ internal class PolishCaptionClient(
         val capture = CaptionNativeCrashFiles(context)
         try {
             val result = try {
-                runWithMemoryRecovery(input, settings.target.tag, publish, capture.token)
+                runWithMemoryRecovery(input, settings.target.tag, publish, capture.token, request)
             } catch (error: CancellationException) { throw error }
             catch (_: OutOfMemoryError) { CaptionPipelineState(CaptionProgress(CaptionStatus.LOW_MEMORY,
                 memoryOrigin = CaptionMemoryOrigin.ALLOCATION)) }
@@ -64,7 +66,20 @@ internal class PolishCaptionClient(
     }
 
     private suspend fun runWithMemoryRecovery(input: CaptionAudioInput, target: String,
-        publish: (CaptionPipelineState) -> Unit, crashToken: String): CaptionPipelineState {
+        publish: (CaptionPipelineState) -> Unit, crashToken: String, request: Long): CaptionPipelineState {
+        // This runs on the caption worker. Never do disk I/O or suspend the playback thread.
+        val gate = if (target == CaptionLanguage.ARABIC.tag)
+            ResidentLiveGate(context.noBackupFilesDir.resolve("root-caption-lab"), BuildConfig.VERSION_CODE.toLong())
+            else null
+        val arm = gate?.validationArmedAt()
+        fun pause(reason: String): CaptionPipelineState {
+            CaptionDiagnosticJournal.record("RESIDENT_START", 0, "reason=$reason")
+            return CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_PAUSED))
+        }
+        if (arm != null) {
+            if (!activation.claimValidation(request, arm)) return pause("EXPLICIT_START_REQUIRED")
+            if (input !is CaptionAudioTap) return pause("NO_PLAYER_TAP")
+        }
         if (!CaptionWorkingSetPolicy.retain(memory.snapshot())) {
             withContext(Dispatchers.Main.immediate) { releaseArtwork() }
         }
@@ -83,7 +98,28 @@ internal class PolishCaptionClient(
 
         var serialOnly = false
         suspend fun start(): CaptionPipelineState {
-            val link = Link(input, target, sequence.incrementAndGet(), publish, crashToken, serialOnly)
+            currentCoroutineContext().ensureActive()
+            if (!serialOnly && (gate?.validationArmedAt() != arm || activation.request() != request))
+                return pause("REQUEST_CHANGED")
+            if (!serialOnly && arm != null && input is CaptionAudioTap) {
+                publish(CaptionPipelineState(CaptionProgress(CaptionStatus.WAITING_AUDIO)))
+                try {
+                    if (!input.awaitValidationAudio()) return pause("AUDIO_NOT_STABLE")
+                } catch (e: CancellationException) {
+                    CaptionDiagnosticJournal.record("RESIDENT_START", 0, "cancel=" + CaptionStopOrigin.from(e).name)
+                    throw e
+                }
+                currentCoroutineContext().ensureActive()
+                publish(CaptionPipelineState(CaptionProgress(CaptionStatus.PREPARING)))
+                if (gate.validationArmedAt() != arm || activation.request() != request)
+                    return pause("REQUEST_CHANGED")
+                // Recheck headroom after the audio wait, immediately before starting the service.
+                val fresh = memory.assess(CaptionResourcePolicy.POLISH_VOSK_COLD)
+                if (!fresh.allowed) return CaptionPipelineState(
+                    CaptionMemoryPressure.progress(fresh, CaptionMemoryOrigin.ADMISSION))
+            }
+            val link = Link(input, target, sequence.incrementAndGet(), publish, crashToken, serialOnly,
+                if (serialOnly) null else arm)
             val result = link.execute()
             if (!serialOnly && link.validationFallback && !CaptionMemoryPressure.canRecover(result.progress)) {
                 // The old PCM feed is closed by execute(); never reopen it within that Binder session.
@@ -185,7 +221,8 @@ internal class PolishCaptionClient(
         private val id: Int,
         private val publish: (CaptionPipelineState) -> Unit,
         private val crashToken: String,
-        private val serialOnly: Boolean = false
+        private val serialOnly: Boolean = false,
+        private val validationArmMs: Long? = null
     ) : ServiceConnection {
         @Volatile var validationFallback = false; private set
         private val connected = CompletableDeferred<Unit>()
@@ -240,6 +277,7 @@ internal class PolishCaptionClient(
                 PolishCaptionWire.resetPerformance()
                 PolishCaptionWire.send(peer, PolishCaptionWire.START, id, local, Bundle().apply {
                     putString("target", target); putString("crashToken", crashToken); putBoolean("serialOnly", serialOnly)
+                    if (validationArmMs != null) putLong("validationArmMs", validationArmMs)
                 })
                 connected.complete(Unit)
             } catch (_: RemoteException) { disconnected(CaptionWorkerFailure.DISCONNECTED) }

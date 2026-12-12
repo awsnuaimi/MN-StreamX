@@ -36,4 +36,24 @@ class PolishCaptionActivationTest {
         assertTrue(gate.complete(retry, failedRetry))
         assertSame(failedRetry, gate.paused())
     }
+
+    @Test fun anExplicitStartMustFollowTheSpecificArmAndCannotMigrateToAnotherBinding() {
+        var now = 100L
+        val gate = PolishCaptionActivation { now }
+        gate.arm()
+        val previous = requireNotNull(gate.request())
+        now = 300
+        assertFalse(gate.claimValidation(previous, 200))
+        gate.arm()
+        val fresh = requireNotNull(gate.request())
+        assertFalse(gate.claimValidation(previous, 200))
+        assertTrue(gate.claimValidation(fresh, 200))
+        assertFalse(gate.claimValidation(fresh, 200))
+        gate.arm()
+        val retry = requireNotNull(gate.request())
+        now = 220
+        assertFalse(gate.claimValidation(retry, 200))
+        now = 400
+        assertTrue(gate.claimValidation(retry, 200))
+    }
 }

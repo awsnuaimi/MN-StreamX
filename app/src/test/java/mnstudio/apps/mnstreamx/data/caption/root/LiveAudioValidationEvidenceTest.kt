@@ -123,4 +123,17 @@ class LiveAudioValidationEvidenceTest {
         assertTrue(saved.liveValidation); assertEquals(ResidentTrialReason.TIME_LIMIT, saved.reason)
         ResidentLiveAttempt(file).begin(); assertFalse(checkNotNull(ResidentLiveAttempt.read(file)).liveValidation)
     }
+
+    @Test fun aStaleWorkerCannotClaimOrDisableAReplacementValidation() {
+        val gate = prepare()
+        gate.enableValidation()
+        val armedAt = requireNotNull(gate.validationArmedAt())
+        assertThrows(IllegalStateException::class.java) { gate.consume(true, armedAt - 1) }
+        assertThrows(IllegalStateException::class.java) { gate.consume(true, null) }
+        assertThrows(IllegalStateException::class.java) { gate.consume(false, null) }
+        gate.disable(legacyOnly = true)
+        assertEquals(armedAt, gate.validationArmedAt())
+        gate.consume(true, armedAt)
+        assertNull(gate.validationArmedAt())
+    }
 }

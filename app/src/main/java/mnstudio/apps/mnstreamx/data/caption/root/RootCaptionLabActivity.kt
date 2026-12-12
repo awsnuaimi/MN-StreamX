@@ -158,7 +158,7 @@ class RootCaptionLabActivity : Activity() {
             choices += button; column.addView(button)
         }
         column.addView(TextView(this).apply {
-            text = "Test 26: Live-Audiotest (Polnisch → Arabisch), einmalig, zwei MT-Threads, maximal 5 Minuten nach dem Laden. Keine Aufnahme. Natürliche Sprechpausen bevorzugt; spätestens nach etwa 6 Sekunden PCM wird ein Decoder-Ergebnis angefordert. Zuerst Tests 2, 8, 21, 23 und 25 mit dieser App-Version abschließen. Diese Seite schließen, einen polnischen Live-Sender öffnen und die generierten arabischen Untertitel starten. RSS 384 MiB, PSS 352 MiB; bei kontrolliertem Ende neuer serieller Untertitelstart, sofern Ressourcen ausreichen. Aktivierung verfällt nach 10 Minuten. Normalen Fehlerdiagnosebericht teilen."
+            text = "Test 26 prüft Polnisch → Arabisch. Zuerst 2, 8, 21, 23 und 25 mit dieser Version abschließen. Einmalige Aktivierung für 10 Minuten.\n\nSeite schließen und beim gewünschten Sender Vosk auf Arabisch starten oder „Erzeugung erneut versuchen“ wählen. Beim Hinweis „Warten auf Sender-Audio“ auf diesem Sender bleiben. Tonprüfung 5 Sekunden, maximal 12 Sekunden Wartezeit. Bei Abbruch während der Prüfung erneut starten.\n\nNach dem Laden bis zu 5 Minuten, 2 MT-Threads, 384 MiB RSS, 352 MiB PSS. Sprechpausen bevorzugt, Ergebnisanforderung nach etwa 6 Sekunden PCM. Keine Aufnahme. Bei kontrolliertem Ende serieller Betrieb, sofern Ressourcen ausreichen. Danach normalen Fehlerdiagnosebericht teilen."
         })
         val validationButton = Button(this).apply {
             text = "26. Live-Audiotest · 5 Minuten · 2 MT-Threads aktivieren"
@@ -167,7 +167,7 @@ class RootCaptionLabActivity : Activity() {
                     val gate = ResidentLiveGate(root, BuildConfig.VERSION_CODE.toLong())
                     try {
                         gate.enableValidation()
-                        status.append("\nLive-Audiotest aktiviert. Seite schließen und polnische Live-Untertitel auf Arabisch neu starten.")
+                        status.append("\nLive-Audiotest aktiviert. Seite schließen. Erst beim gewünschten Sender Vosk auf Arabisch starten oder „Erzeugung erneut versuchen“ wählen. Während des Tests den Sender nicht wechseln.")
                     } catch (e: ResidentActivationException) {
                         status.append("\nLive-Audiotest nicht aktiviert: ${activationHint(e.reason)}")
                     } catch (_: Exception) { status.append("\nAktivierung nicht möglich.") }

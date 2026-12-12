@@ -44,7 +44,15 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
     override fun enabled(settings: CaptionSettings) = gate.enabled(settings)
 
     override suspend fun run(input: CaptionAudioInput, publish: (CaptionPipelineState) -> Unit) {
-        val validation = gate.validationArmed()
+        currentCoroutineContext().ensureActive()
+        val arm = (input as? ResidentValidationHandoff)?.validationArmMs
+        if (arm != gate.validationArmedAt()) {
+            // A stale Binder start must never consume a later activation (including a normal
+            // Polish start already in flight when the user clicked Test 26).
+            publish(CaptionPipelineState(CaptionProgress(CaptionStatus.POLISH_PAUSED)))
+            return
+        }
+        val validation = arm != null
         val attempt = ResidentLiveAttempt(root.resolve(ResidentLiveAttempt.FILE_NAME),
             buildCode = BuildConfig.VERSION_CODE.toLong(), liveValidation = validation)
         attempt.begin()
@@ -55,7 +63,8 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
         var serialHandoff = false
         try {
             if (!validation) check(gate.ready()) { "live-trial-controls-required" }
-            gate.consume(validation)
+            currentCoroutineContext().ensureActive()
+            gate.consume(validation, arm)
             consumed = true
             attempt.consumed(); attempt.stage(ResidentTrialStage.ADMISSION)
             coroutineScope {
@@ -155,8 +164,8 @@ class ResidentLiveRunner(private val context: Context) : ContinuousCaptionRunner
             throw e
         }
         catch (e: Throwable) {
-            // After a controlled failure the next caption start uses the established serial route.
-            runCatching { gate.disable() }
+            // Consumption already removed our flag. A subsequent arm belongs to another request.
+            if (!consumed && !validation) runCatching { gate.disable(legacyOnly = true) }
             val reason = when (e) {
                 is CaptionMemoryException -> "memory"
                 is CaptionAudioWaitException -> "audio_wait"

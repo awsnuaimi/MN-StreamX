@@ -56,4 +56,21 @@ class CaptionPlaybackGateTest {
         assertNull(CaptionPlaybackGate().reason(Player.STATE_READY))
         assertEquals(CaptionStopOrigin.PLAYER_NOT_READY, CaptionPlaybackGate().reason(Player.STATE_BUFFERING))
     }
+
+    @Test fun bindingDisposalReportsChangedKeysWithoutSendingIdentifiers() {
+        val player = Any()
+        val audio = Any()
+        val lifecycle = Any()
+        val model = Any()
+        fun key(p: Any = player, a: Any = audio, c: String = "current", l: Any = lifecycle, m: Any = model) =
+            CaptionBindingIdentity(p, a, c, l, m)
+        val before = key()
+        assertEquals(CaptionStopOrigin.BINDING_DISPOSED, before.stopOrigin(before))
+        assertEquals(CaptionStopOrigin.BINDING_CHANNEL_CHANGED, before.stopOrigin(key(p = Any(), c = "other")))
+        assertEquals(CaptionStopOrigin.BINDING_PLAYER_CHANGED, before.stopOrigin(key(p = Any())))
+        assertEquals(CaptionStopOrigin.BINDING_AUDIO_CHANGED, before.stopOrigin(key(a = Any())))
+        assertEquals(CaptionStopOrigin.BINDING_LIFECYCLE_CHANGED, before.stopOrigin(key(l = Any())))
+        assertEquals(CaptionStopOrigin.BINDING_MODEL_CHANGED, before.stopOrigin(key(m = Any())))
+        for (origin in CaptionStopOrigin.entries) assertEquals(origin, CaptionStopOrigin.fromCode(origin.code))
+    }
 }

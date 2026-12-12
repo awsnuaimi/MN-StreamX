@@ -33,7 +33,8 @@ class PolishCaptionService : Service() {
     private var active: Session? = null
 
     private inner class Session(val id: Int, val client: Messenger, direct: Boolean,
-        override val allowResidentTrial: Boolean) : CaptionAudioInput, ResidentValidationHandoff {
+        override val allowResidentTrial: Boolean,
+        override val validationArmMs: Long?) : CaptionAudioInput, ResidentValidationHandoff {
         @Volatile private var serialAfterValidation = false
         override fun requestSerialAfterValidation() { serialAfterValidation = true }
         fun shouldReturnToSerial() = serialAfterValidation
@@ -113,7 +114,8 @@ class PolishCaptionService : Service() {
             stopSession(CaptionProgress(CaptionStatus.POLISH_STOPPED), CaptionStopOrigin.SERVICE_REPLACED)
             val session = Session(message.arg1, sender, target == CaptionLanguage.ARABIC &&
                 noBackupFilesDir.resolve("direct-lab/phase5-model").exists(),
-                allowResidentTrial = !message.data.getBoolean("serialOnly", false))
+                allowResidentTrial = !message.data.getBoolean("serialOnly", false),
+                validationArmMs = message.data.getLong("validationArmMs", 0L).takeIf { it > 0L })
             try { sender.binder.linkToDeath(session.death, 0) } catch (_: RemoteException) { return true }
             active = session
             CaptionDiagnosticJournal.clearDirectTotals()
